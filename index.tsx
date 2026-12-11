@@ -58,6 +58,35 @@ const MESES = [
   'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'
 ];
 
+const normalizeFilialNome = (rawFilial: string): string => {
+  if (!rawFilial) return '';
+  const cleaned = rawFilial
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/\b(SHOOPING|SHOPPIND|SHOPPINS|SHOPING)\b/g, 'SHOPPING')
+    .replace(/\s*-\s*/g, ' - ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (cleaned.includes('JARDINS')) return 'SHOPPING JARDINS - ARACAJU';
+  if ((cleaned.includes('RIO MAR') || cleaned.includes('RIOMAR')) && cleaned.includes('ARACAJU')) {
+    return 'SHOPPING RIO MAR - ARACAJU';
+  }
+  if (cleaned.includes('RIO MAR') || cleaned.includes('RIOMAR')) {
+    return 'SHOPPING RIO MAR - RECIFE';
+  }
+  if (cleaned.includes('RECIFE')) return 'SHOPPING RECIFE';
+  if (cleaned.includes('TACARUNA')) return 'SHOPPING TACARUNA';
+  if (cleaned.includes('PLAZA')) return 'SHOPPING PLAZA';
+  if (cleaned.includes('MANAIRA')) return 'SHOPPING MANAIRA';
+  if (cleaned.includes('MIDWAY')) return 'SHOPPING MIDWAY';
+  if (cleaned.includes('SALVADOR')) return 'SALVADOR SHOPPING';
+  if (cleaned.includes('BARRA')) return 'SHOPPING BARRA';
+
+  return cleaned;
+};
+
 
 // --- Helper Functions ---
 const formatCurrency = (value) => {
@@ -194,8 +223,9 @@ const App = () => {
   );
   const [resultado, setResultado] = useState(null);
   const [error, setError] = useState('');
-  const [viewMode, setViewMode] = useState('calculator'); // 'calculator', 'history', or 'relatorios'
+  const [viewMode, setViewMode] = useState('calculator'); // 'calculator', 'history', 'relatorios', or 'recibos'
   const [historico, setHistorico] = useState([]);
+  const [todosRegistros, setTodosRegistros] = useState<any[]>([]);
   const [lastDoc, setLastDoc] = useState(null);
   const [loading, setLoading] = useState(false);
   const [hasMore, setHasMore] = useState(true);
@@ -224,6 +254,15 @@ const App = () => {
   const [reciboPagador, setReciboPagador] = useState('');
   const [reciboEmitente, setReciboEmitente] = useState('');
   const [reciboRefs, setReciboRefs] = useState({ p1: '', p2: '', p3: '' });
+
+  // Batch receipt tab state ("Gerar Recibo")
+  const [loteParcela, setLoteParcela] = useState<'p1' | 'p2' | 'p3'>('p1');
+  const [loteFilial, setLoteFilial] = useState('todas');
+  const [loteAno, setLoteAno] = useState('');
+  const [loteBuscaNome, setLoteBuscaNome] = useState('');
+  const [loteNumeroInicial, setLoteNumeroInicial] = useState('');
+  const [loteMesReferencia, setLoteMesReferencia] = useState('NOVEMBRO');
+  const [loteSelectedIds, setLoteSelectedIds] = useState<string[]>([]);
   
   // FIX: Updated Firestore collection reference to v8 syntax.
   const historyCollectionRef = db.collection('calculo13Historico');
@@ -256,7 +295,18 @@ const App = () => {
 
         if (!loadMore) {
             const allHistorySnapshot = await historyCollectionRef.get();
-            const allFiliais = [...new Set(allHistorySnapshot.docs.map(doc => doc.data().resultado.filial))];
+            const allDocs = allHistorySnapshot.docs.map(doc => {
+                const data = doc.data();
+                const date = data.createdAt ? data.createdAt.toDate() : new Date();
+                return {
+                    id: doc.id,
+                    createdAtMs: date.getTime(),
+                    data: date.toLocaleDateString('pt-BR'),
+                    resultado: data.resultado
+                };
+            }).sort((a, b) => b.createdAtMs - a.createdAtMs);
+            setTodosRegistros(allDocs);
+            const allFiliais = [...new Set(allDocs.map(item => item.resultado.filial))];
             setFiliaisDisponiveis(allFiliais.sort() as string[]);
         }
 
@@ -378,6 +428,11 @@ const App = () => {
               const dateB = new Date(b.data.split('/').reverse().join('-')).getTime();
               return dateB - dateA;
             }));
+            setTodosRegistros(prev => prev.map(item =>
+                item.id === editingId
+                ? { ...item, resultado: newResultado, data: new Date().toLocaleDateString('pt-BR') }
+                : item
+            ));
             setNotification({ message: 'Cálculo atualizado com sucesso!', type: 'success' });
             
         } else {
@@ -401,6 +456,7 @@ const App = () => {
                 resultado: newResultado,
             };
             setHistorico(prev => [newHistoryEntryForState, ...prev]);
+            setTodosRegistros(prev => [{ ...newHistoryEntryForState, createdAtMs: Date.now() }, ...prev]);
             setNotification({ message: 'Cálculo salvo com sucesso!', type: 'success' });
         }
     } catch (e) {
@@ -446,6 +502,8 @@ const App = () => {
         const docRef = db.collection('calculo13Historico').doc(idToDelete);
         await docRef.delete();
         setHistorico(prevHistorico => prevHistorico.filter(item => item.id !== idToDelete));
+        setTodosRegistros(prev => prev.filter(item => item.id !== idToDelete));
+        setLoteSelectedIds(prev => prev.filter(id => id !== idToDelete));
         setNotification({ message: 'Cálculo excluído com sucesso!', type: 'success' });
     } catch (e) {
         console.error("Error deleting document: ", e);
@@ -710,6 +768,129 @@ const App = () => {
             emitente: reciboEmitente || resultado.nome,
             refs: reciboRefs,
         });
+    };
+
+    const getParcelaByKey = (res: any, key: 'p1' | 'p2' | 'p3') => {
+        if (!res) return null;
+        if (key === 'p1') return res.parcela1;
+        if (key === 'p2') return res.parcela2;
+        return res.parcela3;
+    };
+
+    const handleSelectLoteParcela = (key: 'p1' | 'p2' | 'p3') => {
+        setLoteParcela(key);
+        setLoteSelectedIds([]);
+        if (key === 'p1') setLoteMesReferencia('NOVEMBRO');
+        else if (key === 'p2') setLoteMesReferencia('DEZEMBRO');
+        else setLoteMesReferencia('JANEIRO');
+    };
+
+    const filiaisLote = useMemo(() => {
+        const set = new Set<string>();
+        todosRegistros.forEach(item => {
+            const normalized = normalizeFilialNome(item.resultado?.filial || '');
+            if (normalized) set.add(normalized);
+        });
+        return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+    }, [todosRegistros]);
+
+    const registrosFiltradosLote = useMemo(() => {
+        return todosRegistros
+            .filter(item => {
+                const filialItem = normalizeFilialNome(item.resultado?.filial || '');
+                const nomeItem = (item.resultado?.nome || '').toLowerCase();
+                const anoItem = (item.resultado?.ano || '').toString();
+
+                const filialMatch = loteFilial === 'todas' || filialItem === loteFilial;
+                const anoMatch = !loteAno.trim() || anoItem === loteAno.trim();
+                const nomeMatch = !loteBuscaNome.trim() || nomeItem.includes(loteBuscaNome.trim().toLowerCase());
+                return filialMatch && anoMatch && nomeMatch;
+            })
+            .sort((a, b) => (a.resultado?.nome || '').localeCompare(b.resultado?.nome || '', 'pt-BR'));
+    }, [todosRegistros, loteFilial, loteAno, loteBuscaNome]);
+
+    const handleToggleLoteId = (id: string) => {
+        setLoteSelectedIds(prev =>
+            prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]
+        );
+    };
+
+    const handleSelecionarTodosDisponiveisLote = () => {
+        const availableIds = registrosFiltradosLote
+            .filter(item => getParcelaByKey(item.resultado, loteParcela)?.calculado)
+            .map(item => item.id);
+        setLoteSelectedIds(availableIds);
+    };
+
+    const handleGerarLoteRecibosPDF = () => {
+        if (!window.jspdf || !window.jspdf.jsPDF) {
+            alert('Erro: A biblioteca de geração de PDF (jsPDF) não foi carregada. Por favor, recarregue a página e tente novamente.');
+            return;
+        }
+
+        const selecionados = registrosFiltradosLote.filter(
+            item => loteSelectedIds.includes(item.id) && getParcelaByKey(item.resultado, loteParcela)?.calculado
+        );
+
+        if (selecionados.length === 0) {
+            setNotification({ message: 'Selecione ao menos um(a) funcionário(a) com a parcela calculada.', type: 'error' });
+            return;
+        }
+
+        const { jsPDF } = window.jspdf;
+        const doc = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' });
+        const docWidth = doc.internal.pageSize.getWidth();
+
+        const parcelaOrd = loteParcela === 'p1' ? '1ª' : loteParcela === 'p2' ? '2ª' : '3ª';
+        const parcelaSlug = loteParcela === 'p1' ? '1a_Parcela' : loteParcela === 'p2' ? '2a_Parcela' : '3a_Parcela';
+        const mesClean = (loteMesReferencia || '').trim().toUpperCase();
+        const hasYearInMes = /\d{4}/.test(mesClean);
+
+        const numInicialStr = loteNumeroInicial.trim();
+        const numBase = parseInt(numInicialStr, 10);
+        const hasNumericSeq = !isNaN(numBase) && numInicialStr !== '';
+
+        let currentY = 12;
+
+        selecionados.forEach((item, idx) => {
+            // Strictly 3 receipts per A4 page
+            if (idx > 0 && idx % 3 === 0) {
+                doc.addPage();
+                currentY = 12;
+            } else if (idx > 0) {
+                // Subtle dashed cut guide between receipts on the same sheet
+                doc.setDrawColor(190, 190, 190);
+                doc.setLineWidth(0.25);
+                doc.setLineDashPattern([2, 2], 0);
+                doc.line(15, currentY - 5, docWidth - 15, currentY - 5);
+                doc.setLineDashPattern([], 0);
+            }
+
+            const parcelaObj = getParcelaByKey(item.resultado, loteParcela);
+            const anoBase = parseInt(item.resultado.ano, 10) || new Date().getFullYear();
+            const anoRef = loteParcela === 'p3' && mesClean === 'JANEIRO' ? anoBase + 1 : anoBase;
+            const mesFinal = mesClean
+                ? (hasYearInMes ? mesClean : `${mesClean} ${anoRef}`)
+                : `${anoRef}`;
+
+            const referenteText = `${parcelaOrd} PARCELA DO 13º DAS COMISSÕES - ${mesFinal}`;
+            const numItemStr = hasNumericSeq
+                ? String(numBase + idx).padStart(numInicialStr.length, '0')
+                : numInicialStr;
+
+            const boxH = drawReciboOnDoc(doc, currentY, {
+                numero: numItemStr,
+                pagador: normalizeFilialNome(item.resultado.filial || ''),
+                valor: parcelaObj.valor,
+                referente: referenteText,
+                emitente: (item.resultado.nome || '').trim().toUpperCase(),
+            });
+
+            currentY += boxH + 10;
+        });
+
+        const filialSlug = loteFilial === 'todas' ? 'Todas_Lojas' : loteFilial.replace(/\s+/g, '_');
+        doc.save(`Recibos_${parcelaSlug}_${filialSlug}.pdf`);
     };
 
   const handleExportPDF = () => {
@@ -1448,6 +1629,225 @@ const App = () => {
     </div>
   )};
 
+  const renderGerarRecibos = () => {
+    const selecionadosValidos = registrosFiltradosLote.filter(
+        item => loteSelectedIds.includes(item.id) && getParcelaByKey(item.resultado, loteParcela)?.calculado
+    );
+    const totalFolhas = selecionadosValidos.length > 0 ? Math.ceil(selecionadosValidos.length / 3) : 0;
+
+    return (
+      <div className="p-6 sm:p-8 rounded-2xl shadow-lg w-full max-w-5xl mx-auto transition-all duration-300 animate-fade-in" style={{backgroundColor: COLORS.surface}}>
+        <h2 className="text-2xl sm:text-3xl font-bold text-center mb-2" style={{ color: COLORS.textPrimary }}>Gerar Recibos por Loja e Parcela</h2>
+        <p className="text-center text-sm mb-8" style={{ color: COLORS.textSecondary }}>
+          Selecione a parcela e marque os funcionários da filial para gerar até 3 recibos por folha A4.
+        </p>
+
+        {/* Step 1: Select Parcela */}
+        <div className="mb-6">
+          <label className="block text-sm font-medium mb-2" style={{ color: COLORS.textSecondary }}>
+            1. Escolha qual parcela deseja gerar
+          </label>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {([
+              { key: 'p1' as const, titulo: '1ª Parcela', sub: 'Jan–Out (Novembro)' },
+              { key: 'p2' as const, titulo: '2ª Parcela', sub: 'Jan–Nov (Dezembro)' },
+              { key: 'p3' as const, titulo: '3ª Parcela / Resíduo', sub: 'Jan–Dez (Janeiro)' },
+            ]).map(({ key, titulo, sub }) => {
+              const active = loteParcela === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => handleSelectLoteParcela(key)}
+                  className="p-4 rounded-xl text-left transition-all flex items-center justify-between"
+                  style={{
+                    backgroundColor: active ? 'rgba(213, 0, 0, 0.16)' : '#2A2A2A',
+                    border: `2px solid ${active ? COLORS.primary : COLORS.border}`,
+                  }}
+                >
+                  <div>
+                    <p className="font-bold text-base" style={{ color: COLORS.textPrimary }}>{titulo}</p>
+                    <p className="text-xs mt-0.5" style={{ color: COLORS.textSecondary }}>{sub}</p>
+                  </div>
+                  <span
+                    className="w-5 h-5 rounded-full flex items-center justify-center text-xs font-bold"
+                    style={{
+                      backgroundColor: active ? COLORS.primary : 'transparent',
+                      border: `2px solid ${active ? COLORS.primary : COLORS.textSecondary}`,
+                      color: COLORS.white,
+                    }}
+                  >
+                    {active ? '✓' : ''}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Step 2: Store & Receipt Filters */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-6 p-4 rounded-xl" style={{backgroundColor: '#2A2A2A'}}>
+          <div className="lg:col-span-2">
+            <label htmlFor="loteFilial" className="block text-xs font-medium mb-1" style={{color: COLORS.textSecondary}}>2. Filtrar por Filial / Loja</label>
+            <select
+              id="loteFilial"
+              value={loteFilial}
+              onChange={(e) => { setLoteFilial(e.target.value); setLoteSelectedIds([]); }}
+              className="w-full px-3 py-2.5 rounded-lg text-sm"
+              style={{backgroundColor: '#333333', border: `1px solid ${COLORS.border}`, color: COLORS.textPrimary}}
+            >
+              <option value="todas">Todas as Filiais</option>
+              {filiaisLote.map(f => <option key={f} value={f}>{f}</option>)}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="loteBuscaNome" className="block text-xs font-medium mb-1" style={{color: COLORS.textSecondary}}>Buscar Funcionário(a)</label>
+            <input
+              type="text"
+              id="loteBuscaNome"
+              value={loteBuscaNome}
+              onChange={(e) => setLoteBuscaNome(e.target.value)}
+              placeholder="Nome..."
+              className="w-full px-3 py-2.5 rounded-lg text-sm"
+              style={{backgroundColor: '#333333', border: `1px solid ${COLORS.border}`, color: COLORS.textPrimary}}
+            />
+          </div>
+          <div>
+            <label htmlFor="loteAno" className="block text-xs font-medium mb-1" style={{color: COLORS.textSecondary}}>Ano</label>
+            <input
+              type="number"
+              id="loteAno"
+              value={loteAno}
+              onChange={(e) => setLoteAno(e.target.value)}
+              placeholder="Todos"
+              className="w-full px-3 py-2.5 rounded-lg text-sm"
+              style={{backgroundColor: '#333333', border: `1px solid ${COLORS.border}`, color: COLORS.textPrimary}}
+            />
+          </div>
+          <div>
+            <label htmlFor="loteMesRef" className="block text-xs font-medium mb-1" style={{color: COLORS.textSecondary}}>Mês no Referente</label>
+            <input
+              type="text"
+              id="loteMesRef"
+              value={loteMesReferencia}
+              onChange={(e) => setLoteMesReferencia(e.target.value)}
+              placeholder="Ex: NOVEMBRO"
+              className="w-full px-3 py-2.5 rounded-lg text-sm uppercase"
+              style={{backgroundColor: '#333333', border: `1px solid ${COLORS.border}`, color: COLORS.textPrimary}}
+            />
+          </div>
+        </div>
+
+        {/* Selection Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleSelecionarTodosDisponiveisLote}
+              className="text-xs font-bold px-3 py-2 rounded-lg transition hover:opacity-90"
+              style={{backgroundColor: '#333333', color: COLORS.textPrimary, border: `1px solid ${COLORS.border}`}}
+            >
+              Marcar Todos Disponíveis
+            </button>
+            <button
+              type="button"
+              onClick={() => setLoteSelectedIds([])}
+              className="text-xs font-bold px-3 py-2 rounded-lg transition hover:opacity-90"
+              style={{backgroundColor: '#2A2A2A', color: COLORS.textSecondary, border: `1px solid ${COLORS.border}`}}
+            >
+              Desmarcar Todos
+            </button>
+            <div className="flex items-center gap-2 ml-2">
+              <label htmlFor="loteNumeroInicial" className="text-xs" style={{color: COLORS.textSecondary}}>Nº Inicial (opcional):</label>
+              <input
+                type="text"
+                id="loteNumeroInicial"
+                value={loteNumeroInicial}
+                onChange={(e) => setLoteNumeroInicial(e.target.value)}
+                placeholder="Vazio"
+                className="w-20 px-2 py-1.5 rounded-lg text-xs"
+                style={{backgroundColor: '#2A2A2A', border: `1px solid ${COLORS.border}`, color: COLORS.textPrimary}}
+              />
+            </div>
+          </div>
+
+          <div className="text-sm font-medium" style={{color: COLORS.textSecondary}}>
+            <span className="font-bold text-white">{selecionadosValidos.length}</span> selecionado(s) •{' '}
+            <span className="font-bold" style={{color: COLORS.success}}>{totalFolhas} folha(s) A4</span>{' '}
+            <span className="text-xs">(até 3 recibos/folha)</span>
+          </div>
+        </div>
+
+        {/* Employee List with Flags */}
+        <div className="max-h-[45vh] overflow-y-auto space-y-2.5 pr-1 mb-6">
+          {registrosFiltradosLote.length > 0 ? registrosFiltradosLote.map(item => {
+            const parcelaObj = getParcelaByKey(item.resultado, loteParcela);
+            const disponivel = Boolean(parcelaObj?.calculado);
+            const checked = loteSelectedIds.includes(item.id) && disponivel;
+
+            return (
+              <label
+                key={item.id}
+                className={`p-3.5 rounded-xl flex items-center justify-between gap-4 transition-all ${disponivel ? 'cursor-pointer hover:brightness-110' : 'opacity-50 cursor-not-allowed'}`}
+                style={{
+                  backgroundColor: checked ? 'rgba(213, 0, 0, 0.14)' : '#2A2A2A',
+                  border: `1px solid ${checked ? COLORS.primary : COLORS.border}`,
+                }}
+              >
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={!disponivel}
+                    onChange={() => disponivel && handleToggleLoteId(item.id)}
+                    className="w-5 h-5 rounded accent-red-600 cursor-pointer flex-shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <p className="font-bold text-sm sm:text-base truncate" style={{color: COLORS.textPrimary}}>
+                      {item.resultado.nome}
+                    </p>
+                    <p className="text-xs truncate" style={{color: COLORS.textSecondary}}>
+                      {normalizeFilialNome(item.resultado.filial || '')} • Ano {item.resultado.ano || '-'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="text-right flex-shrink-0">
+                  {disponivel ? (
+                    <span className="font-bold text-sm sm:text-base" style={{color: COLORS.success}}>
+                      {formatCurrency(parcelaObj.valor)}
+                    </span>
+                  ) : (
+                    <span className="text-xs px-2.5 py-1 rounded-md" style={{backgroundColor: '#1E1E1E', color: COLORS.textSecondary}}>
+                      Parcela não calculada
+                    </span>
+                  )}
+                </div>
+              </label>
+            );
+          }) : (
+            <p className="text-center py-8 text-sm" style={{color: COLORS.textSecondary}}>
+              Nenhum funcionário encontrado para os filtros selecionados.
+            </p>
+          )}
+        </div>
+
+        {/* Generate Button */}
+        <button
+          type="button"
+          onClick={handleGerarLoteRecibosPDF}
+          disabled={selecionadosValidos.length === 0}
+          style={{ backgroundColor: selecionadosValidos.length > 0 ? COLORS.primary : '#444444' }}
+          className="w-full text-white font-bold py-4 px-6 rounded-xl hover:opacity-90 transition-all duration-200 disabled:cursor-not-allowed"
+        >
+          {selecionadosValidos.length > 0
+            ? `GERAR RECIBOS EM PDF (${selecionadosValidos.length} RECIBO${selecionadosValidos.length > 1 ? 'S' : ''} EM ${totalFolhas} FOLHA${totalFolhas > 1 ? 'S' : ''})`
+            : 'SELECIONE OS FUNCIONÁRIOS PARA GERAR OS RECIBOS'}
+        </button>
+      </div>
+    );
+  };
+
   return (
     <div className="min-h-screen">
       <Notification 
@@ -1463,7 +1863,7 @@ const App = () => {
         >
           BLUK ADMINISTRATIVO
         </h1>
-        <div className="w-full max-w-5xl mb-6 flex justify-center border-b" style={{borderColor: COLORS.border}}>
+        <div className="w-full max-w-5xl mb-6 flex flex-wrap justify-center border-b" style={{borderColor: COLORS.border}}>
             <button 
                 onClick={() => { setViewMode('calculator'); setResultado(null); handleNewCalculation(); }}
                 className={`py-3 px-6 font-bold transition-colors duration-200 ${viewMode === 'calculator' ? `border-b-2 text-white` : 'text-gray-500'}`}
@@ -1485,11 +1885,19 @@ const App = () => {
             >
                 Relatórios
             </button>
+            <button 
+                onClick={() => setViewMode('recibos')}
+                className={`py-3 px-6 font-bold transition-colors duration-200 ${viewMode === 'recibos' ? `border-b-2 text-white` : 'text-gray-500'}`}
+                style={{borderColor: viewMode === 'recibos' ? COLORS.primary : 'transparent'}}
+            >
+                Gerar Recibo
+            </button>
         </div>
 
         {viewMode === 'calculator' && (resultado ? renderResultado() : renderFormulario())}
         {viewMode === 'history' && renderHistorico()}
         {viewMode === 'relatorios' && renderRelatorios()}
+        {viewMode === 'recibos' && renderGerarRecibos()}
 
       </main>
       <footer className="text-center py-6 px-4">
