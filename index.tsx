@@ -87,6 +87,37 @@ const normalizeFilialNome = (rawFilial: string): string => {
   return cleaned;
 };
 
+const FILIAIS_PADRONIZADAS = [
+  'SALVADOR SHOPPING',
+  'SHOPPING BARRA',
+  'SHOPPING JARDINS - ARACAJU',
+  'SHOPPING MANAIRA',
+  'SHOPPING MIDWAY',
+  'SHOPPING PLAZA',
+  'SHOPPING RECIFE',
+  'SHOPPING RIO MAR - ARACAJU',
+  'SHOPPING RIO MAR - RECIFE',
+  'SHOPPING TACARUNA',
+] as const;
+
+const normalizeNameKey = (val: string): string =>
+  (val || '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+const deduplicateMostRecent = (list: any[]) => {
+  const sorted = [...list].sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+  const seen = new Set<string>();
+  return sorted.filter(item => {
+    const nameKey = normalizeNameKey(item.resultado?.nome || '');
+    const filialKey = normalizeFilialNome(item.resultado?.filial || '');
+    const anoKey = (item.resultado?.ano || '').toString().trim();
+    if (!nameKey) return true;
+    const compositeKey = `${nameKey}__${filialKey}__${anoKey}`;
+    if (seen.has(compositeKey)) return false;
+    seen.add(compositeKey);
+    return true;
+  });
+};
+
 
 // --- Helper Functions ---
 const formatCurrency = (value) => {
@@ -101,6 +132,28 @@ const parseCurrency = (value) => {
   if (typeof value !== 'string' || !value) return 0;
   const number = parseFloat(value.replace(/\./g, '').replace(',', '.').replace(/[^\d.-]/g, ''));
   return isNaN(number) ? 0 : number;
+};
+
+const isApenasAjudaDeCustoResult = (res: any): boolean => {
+  if (!res) return false;
+  const comissoesVals = res.comissoes
+    ? Object.values(res.comissoes).map((v: any) => Number(v) || 0)
+    : [];
+  const hasComissao = comissoesVals.some(v => v > 0);
+  if (hasComissao) return false;
+  return Boolean(res.apenasAjudaDeCusto) || (Number(res.ajudaDeCusto) || 0) > 0;
+};
+
+const getComissaoTotalResult = (res: any): number => {
+  if (!res) return 0;
+  if (isApenasAjudaDeCustoResult(res)) return 0;
+  return Number(res.totalGeral) || 0;
+};
+
+const getValorCheioExibicaoResult = (res: any): number => {
+  if (!res) return 0;
+  if (isApenasAjudaDeCustoResult(res)) return Number(res.ajudaDeCusto) || 0;
+  return Number(res.totalGeral) || 0;
 };
 
 const formatCurrencyOnChange = (value) => {
@@ -239,10 +292,11 @@ const App = () => {
   const [filtroNome, setFiltroNome] = useState('');
   const [filtroFilial, setFiltroFilial] = useState('');
   const [filtroAno, setFiltroAno] = useState('');
+  const [historicoVisibleCount, setHistoricoVisibleCount] = useState(10);
   const [deleteConfirmItem, setDeleteConfirmItem] = useState<any>(null);
 
   // Reports state
-  const [filiaisDisponiveis, setFiliaisDisponiveis] = useState<string[]>([]);
+  const [filiaisDisponiveis, setFiliaisDisponiveis] = useState<string[]>([...FILIAIS_PADRONIZADAS]);
   const [filtroFilialRelatorio, setFiltroFilialRelatorio] = useState('');
   const [filtroNomeRelatorio, setFiltroNomeRelatorio] = useState('');
   const [filtroAnoRelatorio, setFiltroAnoRelatorio] = useState('');
@@ -255,10 +309,10 @@ const App = () => {
   const [reciboNumero, setReciboNumero] = useState('');
   const [reciboPagador, setReciboPagador] = useState('');
   const [reciboEmitente, setReciboEmitente] = useState('');
-  const [reciboRefs, setReciboRefs] = useState({ p1: '', p2: '', p3: '' });
+  const [reciboRefs, setReciboRefs] = useState({ p1: '', p2: '', p3: '', ajuda: '' });
 
   // Batch receipt tab state ("Gerar Recibo")
-  const [loteParcela, setLoteParcela] = useState<'p1' | 'p2' | 'p3'>('p1');
+  const [loteParcela, setLoteParcela] = useState<'p1' | 'p2' | 'p3' | 'ajuda'>('p1');
   const [loteFilial, setLoteFilial] = useState('todas');
   const [loteAno, setLoteAno] = useState('');
   const [loteBuscaNome, setLoteBuscaNome] = useState('');
@@ -332,10 +386,18 @@ const App = () => {
 
   useEffect(() => {
     const allFiliais = Array.from(
-      new Set<string>(todosRegistros.map(item => normalizeFilialNome(item.resultado?.filial || '')).filter(Boolean))
+      new Set<string>([
+        ...FILIAIS_PADRONIZADAS,
+        ...todosRegistros.map(item => normalizeFilialNome(item.resultado?.filial || '')).filter(Boolean),
+      ])
     );
     setFiliaisDisponiveis(allFiliais.sort((a, b) => a.localeCompare(b, 'pt-BR')));
   }, [todosRegistros]);
+
+  const registrosUnicos = useMemo(
+    () => deduplicateMostRecent(todosRegistros.length > 0 ? todosRegistros : historico),
+    [todosRegistros, historico]
+  );
 
   const handleComissaoChange = (mes, value) => {
     setError('');
@@ -361,9 +423,12 @@ const App = () => {
       [mes]: parseCurrency(comissoes[mes]),
     }), {} as Record<string, number>);
     
+    const parsedAjudaDeCusto = parseCurrency(ajudaDeCusto);
     const hasAnyValue = Object.values(parsedComissoes).some(val => val > 0);
-    if (!hasAnyValue) {
-        setError('Preencha o valor de comissão de pelo menos um mês.');
+    const apenasAjudaDeCusto = !hasAnyValue && parsedAjudaDeCusto > 0;
+
+    if (!hasAnyValue && parsedAjudaDeCusto <= 0) {
+        setError('Preencha o valor de comissão de pelo menos um mês ou informe a Ajuda de Custo.');
         return;
     }
 
@@ -372,49 +437,57 @@ const App = () => {
 
     // --- Calculations ---
     let parcela1 = { calculado: false, valor: 0, soma: 0, media: 0 };
-    const mesesP1 = MESES.slice(0, 10);
-    const hasAllMonthsP1 = mesesP1.every(mes => comissoes[mes] !== '');
-    if (hasAllMonthsP1) {
-        const soma = mesesP1.reduce((sum, mes) => sum + parsedComissoes[mes], 0);
-        const media = soma / 10;
-        const valor = media / 2;
-        parcela1 = { calculado: true, soma, media, valor };
-    }
-
     let parcela2 = { calculado: false, valor: 0, soma: 0, media: 0 };
-    const mesesP2 = MESES.slice(0, 11);
-    const hasAllMonthsP2 = mesesP2.every(mes => comissoes[mes] !== '');
-    if (hasAllMonthsP2) {
-        const soma = mesesP2.reduce((sum, mes) => sum + parsedComissoes[mes], 0);
-        const media = soma / 11;
-        const valor = media / 2;
-        parcela2 = { calculado: true, soma, media, valor };
-    }
-
     let parcela3 = { calculado: false, valor: 0, soma: 0, media: 0 };
-    const mesesP3 = MESES.slice(0, 12);
-    const hasAllMonthsP3 = mesesP3.every(mes => comissoes[mes] !== '');
-    if (hasAllMonthsP3) {
-        const soma = mesesP3.reduce((sum, mes) => sum + parsedComissoes[mes], 0);
-        const media = soma / 12; // Calculo 3
-        const valor = media - (parcela1.valor + parcela2.valor);
-        parcela3 = { calculado: true, soma, media, valor };
+
+    if (!apenasAjudaDeCusto) {
+        const mesesP1 = MESES.slice(0, 10);
+        const hasAllMonthsP1 = mesesP1.every(mes => comissoes[mes] !== '');
+        if (hasAllMonthsP1) {
+            const soma = mesesP1.reduce((sum, mes) => sum + parsedComissoes[mes], 0);
+            const media = soma / 10;
+            const valor = media / 2;
+            parcela1 = { calculado: true, soma, media, valor };
+        }
+
+        const mesesP2 = MESES.slice(0, 11);
+        const hasAllMonthsP2 = mesesP2.every(mes => comissoes[mes] !== '');
+        if (hasAllMonthsP2) {
+            const soma = mesesP2.reduce((sum, mes) => sum + parsedComissoes[mes], 0);
+            const media = soma / 11;
+            const valor = media / 2;
+            parcela2 = { calculado: true, soma, media, valor };
+        }
+
+        const mesesP3 = MESES.slice(0, 12);
+        const hasAllMonthsP3 = mesesP3.every(mes => comissoes[mes] !== '');
+        if (hasAllMonthsP3) {
+            const soma = mesesP3.reduce((sum, mes) => sum + parsedComissoes[mes], 0);
+            const media = soma / 12; // Calculo 3
+            const valor = media - (parcela1.valor + parcela2.valor);
+            parcela3 = { calculado: true, soma, media, valor };
+        }
     }
 
     const total = (parcela1.calculado ? parcela1.valor : 0) + 
                   (parcela2.calculado ? parcela2.valor : 0) + 
                   (parcela3.calculado ? parcela3.valor : 0);
 
+    const filialPadronizada = normalizeFilialNome(filial);
+
     const newResultado = {
       nome: trimmedName,
-      filial,
+      filial: filialPadronizada,
       ano,
       comissoes: parsedComissoes,
       parcela1,
       parcela2,
       parcela3,
-      totalGeral: hasAllMonthsP3 ? parcela3.soma / 12 : total,
-      ajudaDeCusto: parseCurrency(ajudaDeCusto)
+      apenasAjudaDeCusto,
+      totalGeral: apenasAjudaDeCusto
+        ? parsedAjudaDeCusto
+        : (parcela3.calculado ? parcela3.soma / 12 : total),
+      ajudaDeCusto: parsedAjudaDeCusto
     };
 
     // --- Save to Firestore (Update or Create) ---
@@ -452,7 +525,6 @@ const App = () => {
             
         } else {
             // Check for duplicates across all saved records before creating a new one (same name AND same year)
-            const normalizeNameKey = (val: string) => val.replace(/\s+/g, ' ').trim().toLowerCase();
             const baseList = todosRegistros.length > 0 ? todosRegistros : historico;
             const existingEntry = baseList.find(item => 
                 normalizeNameKey(item.resultado?.nome || '') === normalizeNameKey(trimmedName) && 
@@ -506,7 +578,7 @@ const App = () => {
   const handleLoadFromHistory = (historyItem) => {
     const { resultado, id } = historyItem;
     setNome(resultado.nome);
-    setFilial(resultado.filial);
+    setFilial(normalizeFilialNome(resultado.filial || ''));
     setAno(resultado.ano || new Date().getFullYear().toString());
 
     const formattedComissoes = MESES.reduce((acc, mes) => {
@@ -548,6 +620,7 @@ const App = () => {
             p1: `1ª PARCELA DO 13º DAS COMISSÕES - NOVEMBRO ${anoRef}`,
             p2: `2ª PARCELA DO 13º DAS COMISSÕES - DEZEMBRO ${anoRef}`,
             p3: `3ª PARCELA DO 13º DAS COMISSÕES - JANEIRO ${anoRef + 1}`,
+            ajuda: `AJUDA DE CUSTO - DEZEMBRO ${anoRef}`,
         });
         setShowReciboModal(true);
     };
@@ -690,7 +763,7 @@ const App = () => {
         return boxH;
     };
 
-    const handleDownloadSingleRecibo = (parcelaKey: 'p1' | 'p2' | 'p3') => {
+    const handleDownloadSingleRecibo = (parcelaKey: 'p1' | 'p2' | 'p3' | 'ajuda') => {
         if (!resultado) return;
         if (!window.jspdf || !window.jspdf.jsPDF) {
             alert('Erro: A biblioteca de geração de PDF (jsPDF) não foi carregada. Por favor, recarregue a página e tente novamente.');
@@ -701,6 +774,13 @@ const App = () => {
             p1: { data: resultado.parcela1, label: '1a_Parcela', ref: reciboRefs.p1 },
             p2: { data: resultado.parcela2, label: '2a_Parcela', ref: reciboRefs.p2 },
             p3: { data: resultado.parcela3, label: '3a_Parcela', ref: reciboRefs.p3 },
+            ajuda: {
+                data: (Number(resultado.ajudaDeCusto) || 0) > 0
+                    ? { calculado: true, valor: Number(resultado.ajudaDeCusto) }
+                    : { calculado: false, valor: 0 },
+                label: 'Ajuda_de_Custo',
+                ref: reciboRefs.ajuda,
+            },
         };
         const chosen = parcelaMap[parcelaKey];
         if (!chosen.data?.calculado) return;
@@ -723,7 +803,7 @@ const App = () => {
         numero: string;
         pagador: string;
         emitente: string;
-        refs: { p1: string; p2: string; p3: string };
+        refs: { p1: string; p2: string; p3: string; ajuda?: string };
     }) => {
         if (!resultado) return;
         if (!window.jspdf || !window.jspdf.jsPDF) {
@@ -736,7 +816,26 @@ const App = () => {
             p1: `1ª PARCELA DO 13º DAS COMISSÕES - NOVEMBRO ${anoRef}`,
             p2: `2ª PARCELA DO 13º DAS COMISSÕES - DEZEMBRO ${anoRef}`,
             p3: `3ª PARCELA DO 13º DAS COMISSÕES - JANEIRO ${anoRef + 1}`,
+            ajuda: `AJUDA DE CUSTO - DEZEMBRO ${anoRef}`,
         };
+
+        const numeroStr = (overrides?.numero ?? '').trim();
+        const pagadorStr = overrides?.pagador ?? (resultado.filial || '').trim().toUpperCase();
+        const emitenteStr = overrides?.emitente ?? (resultado.nome || '').trim().toUpperCase();
+
+        if (isApenasAjudaDeCustoResult(resultado)) {
+            const { jsPDF } = window.jspdf;
+            const doc = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' });
+            drawReciboOnDoc(doc, 18, {
+                numero: numeroStr,
+                pagador: pagadorStr,
+                valor: Number(resultado.ajudaDeCusto) || 0,
+                referente: refsToUse.ajuda || `AJUDA DE CUSTO - DEZEMBRO ${anoRef}`,
+                emitente: emitenteStr,
+            });
+            doc.save(`Recibo_Ajuda_Custo_${resultado.nome.trim().replace(/\s+/g, '_')}.pdf`);
+            return;
+        }
 
         const parcelas = ([
             { key: 'p1', data: resultado.parcela1, ref: refsToUse.p1 },
@@ -755,9 +854,6 @@ const App = () => {
         const pageHeight = doc.internal.pageSize.getHeight();
 
         let currentY = 12;
-        const numeroStr = (overrides?.numero ?? '').trim();
-        const pagadorStr = overrides?.pagador ?? (resultado.filial || '').trim().toUpperCase();
-        const emitenteStr = overrides?.emitente ?? (resultado.nome || '').trim().toUpperCase();
 
         const numBase = parseInt(numeroStr, 10);
         const hasNumericSeq = !isNaN(numBase) && numeroStr !== '';
@@ -797,32 +893,31 @@ const App = () => {
         });
     };
 
-    const getParcelaByKey = (res: any, key: 'p1' | 'p2' | 'p3') => {
+    const getParcelaByKey = (res: any, key: 'p1' | 'p2' | 'p3' | 'ajuda') => {
         if (!res) return null;
+        if (key === 'ajuda') {
+            const val = Number(res.ajudaDeCusto) || 0;
+            return val > 0 ? { calculado: true, valor: val } : { calculado: false, valor: 0 };
+        }
         if (key === 'p1') return res.parcela1;
         if (key === 'p2') return res.parcela2;
         return res.parcela3;
     };
 
-    const handleSelectLoteParcela = (key: 'p1' | 'p2' | 'p3') => {
+    const handleSelectLoteParcela = (key: 'p1' | 'p2' | 'p3' | 'ajuda') => {
         setLoteParcela(key);
         setLoteSelectedIds([]);
         if (key === 'p1') setLoteMesReferencia('NOVEMBRO');
-        else if (key === 'p2') setLoteMesReferencia('DEZEMBRO');
+        else if (key === 'p2' || key === 'ajuda') setLoteMesReferencia('DEZEMBRO');
         else setLoteMesReferencia('JANEIRO');
     };
 
     const filiaisLote = useMemo(() => {
-        const set = new Set<string>();
-        todosRegistros.forEach(item => {
-            const normalized = normalizeFilialNome(item.resultado?.filial || '');
-            if (normalized) set.add(normalized);
-        });
-        return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
-    }, [todosRegistros]);
+        return filiaisDisponiveis;
+    }, [filiaisDisponiveis]);
 
     const registrosFiltradosLote = useMemo(() => {
-        return todosRegistros
+        return registrosUnicos
             .filter(item => {
                 const filialItem = normalizeFilialNome(item.resultado?.filial || '');
                 const nomeItem = (item.resultado?.nome || '').toLowerCase();
@@ -834,7 +929,7 @@ const App = () => {
                 return filialMatch && anoMatch && nomeMatch;
             })
             .sort((a, b) => (a.resultado?.nome || '').localeCompare(b.resultado?.nome || '', 'pt-BR'));
-    }, [todosRegistros, loteFilial, loteAno, loteBuscaNome]);
+    }, [registrosUnicos, loteFilial, loteAno, loteBuscaNome]);
 
     const handleToggleLoteId = (id: string) => {
         setLoteSelectedIds(prev =>
@@ -869,7 +964,10 @@ const App = () => {
         const docWidth = doc.internal.pageSize.getWidth();
 
         const parcelaOrd = loteParcela === 'p1' ? '1ª' : loteParcela === 'p2' ? '2ª' : '3ª';
-        const parcelaSlug = loteParcela === 'p1' ? '1a_Parcela' : loteParcela === 'p2' ? '2a_Parcela' : '3a_Parcela';
+        const parcelaSlug =
+            loteParcela === 'ajuda'
+                ? 'Ajuda_de_Custo'
+                : (loteParcela === 'p1' ? '1a_Parcela' : loteParcela === 'p2' ? '2a_Parcela' : '3a_Parcela');
         const mesClean = (loteMesReferencia || '').trim().toUpperCase();
         const hasYearInMes = /\d{4}/.test(mesClean);
 
@@ -900,7 +998,10 @@ const App = () => {
                 ? (hasYearInMes ? mesClean : `${mesClean} ${anoRef}`)
                 : `${anoRef}`;
 
-            const referenteText = `${parcelaOrd} PARCELA DO 13º DAS COMISSÕES - ${mesFinal}`;
+            const referenteText =
+                loteParcela === 'ajuda'
+                    ? `AJUDA DE CUSTO - ${mesFinal}`
+                    : `${parcelaOrd} PARCELA DO 13º DAS COMISSÕES - ${mesFinal}`;
             const numItemStr = hasNumericSeq
                 ? String(numBase + idx).padStart(numInicialStr.length, '0')
                 : numInicialStr;
@@ -1057,12 +1158,35 @@ const App = () => {
         yPos += 12;
     };
     
-    addParcelaToPdf('1ª PARCELA', resultado.parcela1, { mes: 'Outubro', periodo: 'Jan-Out', divisor: 10, dividePorDois: true });
-    addParcelaToPdf('2ª PARCELA', resultado.parcela2, { mes: 'Novembro', periodo: 'Jan-Nov', divisor: 11, dividePorDois: true });
-    addParcelaToPdf('3ª PARCELA (RESÍDUO)', resultado.parcela3, { mes: 'Dezembro', periodo: 'Jan-Dez', divisor: 12, isResiduo: true });
+    const onlyAjudaPdf = isApenasAjudaDeCustoResult(resultado);
+    const ajudaValorPdf = Number(resultado.ajudaDeCusto) || 0;
+
+    if (onlyAjudaPdf) {
+        checkPageBreak(35);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10);
+        doc.setTextColor(30, 30, 30);
+        doc.text('AJUDA DE CUSTO INTEGRAL (MESES ZERADOS)', margin, yPos);
+        yPos += 6;
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(9);
+        doc.setTextColor(80, 80, 80);
+        doc.text('Todos os meses de comissão estão zerados. Reconhecido apenas o valor cheio da Ajuda de Custo:', margin + 5, yPos);
+        yPos += 7;
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(30, 30, 30);
+        doc.text('Valor Cheio (Ajuda de Custo):', margin + 5, yPos);
+        doc.text(formatCurrency(ajudaValorPdf), docWidth - margin, yPos, { align: 'right' });
+        yPos += 14;
+    } else {
+        addParcelaToPdf('1ª PARCELA', resultado.parcela1, { mes: 'Outubro', periodo: 'Jan-Out', divisor: 10, dividePorDois: true });
+        addParcelaToPdf('2ª PARCELA', resultado.parcela2, { mes: 'Novembro', periodo: 'Jan-Nov', divisor: 11, dividePorDois: true });
+        addParcelaToPdf('3ª PARCELA (RESÍDUO)', resultado.parcela3, { mes: 'Dezembro', periodo: 'Jan-Dez', divisor: 12, isResiduo: true });
+    }
 
     // --- Final Result ---
-    checkPageBreak(55); // space for final result box
+    const boxHeight = onlyAjudaPdf ? 30 : (ajudaValorPdf > 0 ? 48 : 40);
+    checkPageBreak(boxHeight + 18);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(12);
     doc.text('Resultado Final', margin, yPos);
@@ -1070,33 +1194,54 @@ const App = () => {
 
     doc.setFillColor(245, 245, 245);
     doc.setDrawColor(220, 220, 220);
-    doc.roundedRect(margin, yPos, docWidth - (margin * 2), 40, 3, 3, 'FD');
+    doc.roundedRect(margin, yPos, docWidth - (margin * 2), boxHeight, 3, 3, 'FD');
     
     yPos += 10;
     doc.setFontSize(10);
     doc.setTextColor(80, 80, 80);
     doc.setFont('helvetica', 'normal');
-    doc.text('Primeira Parcela:', margin + 10, yPos);
-    doc.text(formatCurrency(resultado.parcela1.valor), docWidth - margin - 10, yPos, { align: 'right' });
-    yPos += 8;
 
-    doc.text('Segunda Parcela:', margin + 10, yPos);
-    doc.text(formatCurrency(resultado.parcela2.valor), docWidth - margin - 10, yPos, { align: 'right' });
-    yPos += 8;
+    if (onlyAjudaPdf) {
+        doc.text('Ajuda de Custo (Valor Cheio):', margin + 10, yPos);
+        doc.text(formatCurrency(ajudaValorPdf), docWidth - margin - 10, yPos, { align: 'right' });
+        yPos += 7;
+        doc.setDrawColor(200, 200, 200);
+        doc.line(margin + 10, yPos, docWidth - margin - 10, yPos);
+        yPos += 8;
+        doc.setFontSize(14);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(COLORS.primary);
+        doc.text('TOTAL GERAL:', margin + 10, yPos);
+        doc.text(formatCurrency(ajudaValorPdf), docWidth - margin - 10, yPos, { align: 'right' });
+    } else {
+        doc.text('Primeira Parcela:', margin + 10, yPos);
+        doc.text(formatCurrency(resultado.parcela1.valor), docWidth - margin - 10, yPos, { align: 'right' });
+        yPos += 8;
 
-    doc.text('Terceira Parcela:', margin + 10, yPos);
-    doc.text(formatCurrency(resultado.parcela3.valor), docWidth - margin - 10, yPos, { align: 'right' });
-    yPos += 8;
-    
-    doc.setDrawColor(200, 200, 200);
-    doc.line(margin + 10, yPos, docWidth - margin - 10, yPos);
-    yPos += 8;
-    
-    doc.setFontSize(14);
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(COLORS.primary);
-    doc.text('TOTAL GERAL:', margin + 10, yPos);
-    doc.text(formatCurrency(resultado.totalGeral), docWidth - margin - 10, yPos, { align: 'right' });
+        doc.text('Segunda Parcela:', margin + 10, yPos);
+        doc.text(formatCurrency(resultado.parcela2.valor), docWidth - margin - 10, yPos, { align: 'right' });
+        yPos += 8;
+
+        doc.text('Terceira Parcela:', margin + 10, yPos);
+        doc.text(formatCurrency(resultado.parcela3.valor), docWidth - margin - 10, yPos, { align: 'right' });
+        yPos += 8;
+
+        if (ajudaValorPdf > 0) {
+            doc.text('Ajuda de Custo:', margin + 10, yPos);
+            doc.text(formatCurrency(ajudaValorPdf), docWidth - margin - 10, yPos, { align: 'right' });
+            yPos += 8;
+        }
+        
+        doc.setDrawColor(200, 200, 200);
+        doc.line(margin + 10, yPos, docWidth - margin - 10, yPos);
+        yPos += 8;
+        
+        doc.setFontSize(14);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(COLORS.primary);
+        doc.text('TOTAL GERAL:', margin + 10, yPos);
+        doc.text(formatCurrency(resultado.totalGeral), docWidth - margin - 10, yPos, { align: 'right' });
+    }
     
     // --- Footer ---
     const pageCount = doc.internal.getNumberOfPages();
@@ -1112,7 +1257,7 @@ const App = () => {
   };
 
   const handleGerarRelatorio = () => {
-    let relatorioFiltrado = todosRegistros.length > 0 ? todosRegistros : historico;
+    let relatorioFiltrado = registrosUnicos;
 
     if (filtroFilialRelatorio && filtroFilialRelatorio !== 'todas') {
         relatorioFiltrado = relatorioFiltrado.filter(item => normalizeFilialNome(item.resultado?.filial || '') === filtroFilialRelatorio);
@@ -1187,11 +1332,11 @@ const App = () => {
       const tableRows = dadosRelatorio.map(item => [
           normalizeFilialNome(item.resultado?.filial || ''),
           item.resultado.nome,
-          formatCurrency(item.resultado.totalGeral),
+          formatCurrency(getComissaoTotalResult(item.resultado)),
           formatCurrency(item.resultado.ajudaDeCusto || 0),
       ]);
-      const totalGeralRelatorio = dadosRelatorio.reduce((sum, item) => sum + item.resultado.totalGeral, 0);
-      const totalAjudaDeCusto = dadosRelatorio.reduce((sum, item) => sum + (item.resultado.ajudaDeCusto || 0), 0);
+      const totalGeralRelatorio = dadosRelatorio.reduce((sum, item) => sum + getComissaoTotalResult(item.resultado), 0);
+      const totalAjudaDeCusto = dadosRelatorio.reduce((sum, item) => sum + (Number(item.resultado.ajudaDeCusto) || 0), 0);
 
       doc.autoTable({
           head: [tableColumn],
@@ -1229,15 +1374,18 @@ const App = () => {
             </div>
             <div>
               <label htmlFor="filial" className="block text-sm font-medium mb-1" style={{color: COLORS.textSecondary}}>Nome da Filial</label>
-              <input
-                type="text"
+              <select
                 id="filial"
                 value={filial}
                 onChange={(e) => { setFilial(e.target.value); setError(''); }}
-                placeholder="Digite o nome da filial"
                 className="w-full px-4 py-3 rounded-lg transition"
                 style={{backgroundColor: '#2A2A2A', border: `1px solid ${COLORS.border}`, color: COLORS.textPrimary}}
-              />
+              >
+                <option value="">Selecione a filial...</option>
+                {filiaisDisponiveis.map(f => (
+                  <option key={f} value={f}>{f}</option>
+                ))}
+              </select>
             </div>
             <div>
               <label htmlFor="ano" className="block text-sm font-medium mb-1" style={{color: COLORS.textSecondary}}>Ano de Referência</label>
@@ -1309,12 +1457,14 @@ const App = () => {
   
 
   const renderResultado = () => {
-    const { comissoes, parcela1, parcela2, parcela3, totalGeral, nome, filial, ano: anoResultado } = resultado;
+    const { comissoes, parcela1, parcela2, parcela3, totalGeral, nome, filial, ano: anoResultado, ajudaDeCusto: ajudaValor = 0 } = resultado;
+    const onlyAjuda = isApenasAjudaDeCustoResult(resultado);
+    const valorCheioAjuda = Number(ajudaValor) || 0;
 
     return (
      <div className="p-6 sm:p-8 rounded-2xl shadow-lg w-full max-w-5xl mx-auto transition-all duration-300 animate-fade-in" style={{backgroundColor: COLORS.surface}}>
         <h2 className="text-2xl sm:text-3xl font-bold text-center" style={{ color: COLORS.textPrimary }}>Resultado do Cálculo</h2>
-        <p className="text-center text-lg mb-8" style={{ color: COLORS.textSecondary }}>{nome} – {filial} ({anoResultado})</p>
+        <p className="text-center text-lg mb-8" style={{ color: COLORS.textSecondary }}>{nome} – {normalizeFilialNome(filial || '')} ({anoResultado})</p>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
             {/* Left Column: Summary and Final Result */}
@@ -1341,51 +1491,95 @@ const App = () => {
 
                 <div className="mt-8 p-6 rounded-2xl" style={{ backgroundColor: COLORS.primary, color: COLORS.white }}>
                     <h3 className="text-xl font-bold mb-4 text-center">Resultado Final</h3>
-                    <div className="space-y-3">
-                        <div className="flex justify-between items-baseline"><span className="opacity-80">Primeira Parcela:</span> <span className="font-bold text-lg">{formatCurrency(parcela1.valor)}</span></div>
-                        <div className="flex justify-between items-baseline"><span className="opacity-80">Segunda Parcela:</span> <span className="font-bold text-lg">{formatCurrency(parcela2.valor)}</span></div>
-                        <div className="flex justify-between items-baseline"><span className="opacity-80">Terceira Parcela:</span> <span className="font-bold text-lg">{formatCurrency(parcela3.valor)}</span></div>
-                    </div>
-                    <div className="border-t border-white/30 my-4"></div>
-                    <div className="flex justify-between items-baseline text-2xl">
-                        <span className="font-bold">Total Geral:</span>
-                        <span className="font-bold">{formatCurrency(totalGeral)}</span>
-                    </div>
+                    {onlyAjuda ? (
+                      <>
+                        <div className="mb-4 text-center">
+                          <span className="inline-block text-xs font-semibold px-3 py-1 rounded-full bg-black/25">
+                            Apenas Ajuda de Custo (Meses Zerados)
+                          </span>
+                        </div>
+                        <div className="space-y-3">
+                          <div className="flex justify-between items-baseline">
+                            <span className="opacity-85">Ajuda de Custo (Valor Cheio):</span>
+                            <span className="font-bold text-lg">{formatCurrency(valorCheioAjuda)}</span>
+                          </div>
+                        </div>
+                        <div className="border-t border-white/30 my-4"></div>
+                        <div className="flex justify-between items-baseline text-2xl">
+                            <span className="font-bold">Total Geral:</span>
+                            <span className="font-bold">{formatCurrency(valorCheioAjuda)}</span>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="space-y-3">
+                            <div className="flex justify-between items-baseline"><span className="opacity-80">Primeira Parcela:</span> <span className="font-bold text-lg">{formatCurrency(parcela1.valor)}</span></div>
+                            <div className="flex justify-between items-baseline"><span className="opacity-80">Segunda Parcela:</span> <span className="font-bold text-lg">{formatCurrency(parcela2.valor)}</span></div>
+                            <div className="flex justify-between items-baseline"><span className="opacity-80">Terceira Parcela:</span> <span className="font-bold text-lg">{formatCurrency(parcela3.valor)}</span></div>
+                        </div>
+                        <div className="border-t border-white/30 my-4"></div>
+                        <div className="flex justify-between items-baseline text-2xl">
+                            <span className="font-bold">Total Geral:</span>
+                            <span className="font-bold">{formatCurrency(totalGeral)}</span>
+                        </div>
+                        {valorCheioAjuda > 0 && (
+                          <div className="mt-3 pt-3 border-t border-white/20 flex justify-between items-baseline text-base">
+                            <span className="opacity-90">Ajuda de Custo:</span>
+                            <span className="font-bold">{formatCurrency(valorCheioAjuda)}</span>
+                          </div>
+                        )}
+                      </>
+                    )}
                 </div>
             </div>
             {/* Right Column: Detailed Calculation */}
             <div>
                  <h3 className="text-xl font-bold mb-4" style={{ color: COLORS.textPrimary }}>Demonstração Detalhada dos Cálculos</h3>
-                 <CalculationStep 
-                    title="PRIMEIRA PARCELA (JAN–OUT)"
-                    warning={!parcela1.calculado && "Aguardando valores de Janeiro a Outubro para calcular."}
-                    steps={[
-                        { label: 'Soma dos 10 meses', value: formatCurrency(parcela1.soma) },
-                        { label: 'Média dos 10 meses', value: formatCurrency(parcela1.media) },
-                        { label: 'Dividido por 2', value: formatCurrency(parcela1.valor) }
-                    ]}
-                    result={formatCurrency(parcela1.valor)}
-                 />
-                 <CalculationStep 
-                    title="SEGUNDA PARCELA (JAN–NOV)"
-                    warning={!parcela2.calculado && "A segunda parcela depende do valor de novembro. Cadastre para completar o cálculo."}
-                    steps={[
-                        { label: 'Soma dos 11 meses', value: formatCurrency(parcela2.soma) },
-                        { label: 'Média dos 11 meses', value: formatCurrency(parcela2.media) },
-                        { label: 'Dividido por 2', value: formatCurrency(parcela2.valor) }
-                    ]}
-                    result={formatCurrency(parcela2.valor)}
-                 />
-                 <CalculationStep 
-                    title="TERCEIRA PARCELA (12 MESES)"
-                    warning={!parcela3.calculado && "A terceira parcela depende do valor de dezembro. Cadastre para completar o cálculo final."}
-                    steps={[
-                        { label: 'Soma dos 12 meses', value: formatCurrency(parcela3.soma) },
-                        { label: 'Cálculo 3 (total/12)', value: formatCurrency(parcela3.media) },
-                        { label: 'Subtração das parcelas (1ª+2ª)', value: formatCurrency(parcela1.valor + parcela2.valor) },
-                    ]}
-                    result={formatCurrency(parcela3.valor)}
-                 />
+                 {onlyAjuda ? (
+                   <div className="p-5 rounded-xl" style={{backgroundColor: '#2A2A2A', border: `1px solid ${COLORS.border}`}}>
+                     <h4 className="font-bold text-lg mb-2" style={{ color: COLORS.textPrimary }}>AJUDA DE CUSTO INTEGRAL (MESES ZERADOS)</h4>
+                     <p className="text-sm mb-4" style={{ color: COLORS.textSecondary }}>
+                       Todos os meses de comissão estão zerados. Para funcionárias que recebem apenas Ajuda de Custo, o sistema reconhece o valor cheio informado.
+                     </p>
+                     <div className="flex justify-between items-center pt-3 border-t" style={{ borderColor: COLORS.border }}>
+                       <span className="font-bold text-sm" style={{ color: COLORS.textSecondary }}>Valor Reconhecido:</span>
+                       <span className="font-bold text-xl" style={{ color: COLORS.success }}>{formatCurrency(valorCheioAjuda)}</span>
+                     </div>
+                   </div>
+                 ) : (
+                   <>
+                     <CalculationStep 
+                        title="PRIMEIRA PARCELA (JAN–OUT)"
+                        warning={!parcela1.calculado && "Aguardando valores de Janeiro a Outubro para calcular."}
+                        steps={[
+                            { label: 'Soma dos 10 meses', value: formatCurrency(parcela1.soma) },
+                            { label: 'Média dos 10 meses', value: formatCurrency(parcela1.media) },
+                            { label: 'Dividido por 2', value: formatCurrency(parcela1.valor) }
+                        ]}
+                        result={formatCurrency(parcela1.valor)}
+                     />
+                     <CalculationStep 
+                        title="SEGUNDA PARCELA (JAN–NOV)"
+                        warning={!parcela2.calculado && "A segunda parcela depende do valor de novembro. Cadastre para completar o cálculo."}
+                        steps={[
+                            { label: 'Soma dos 11 meses', value: formatCurrency(parcela2.soma) },
+                            { label: 'Média dos 11 meses', value: formatCurrency(parcela2.media) },
+                            { label: 'Dividido por 2', value: formatCurrency(parcela2.valor) }
+                        ]}
+                        result={formatCurrency(parcela2.valor)}
+                     />
+                     <CalculationStep 
+                        title="TERCEIRA PARCELA (12 MESES)"
+                        warning={!parcela3.calculado && "A terceira parcela depende do valor de dezembro. Cadastre para completar o cálculo final."}
+                        steps={[
+                            { label: 'Soma dos 12 meses', value: formatCurrency(parcela3.soma) },
+                            { label: 'Cálculo 3 (total/12)', value: formatCurrency(parcela3.media) },
+                            { label: 'Subtração das parcelas (1ª+2ª)', value: formatCurrency(parcela1.valor + parcela2.valor) },
+                        ]}
+                        result={formatCurrency(parcela3.valor)}
+                     />
+                   </>
+                 )}
             </div>
         </div>
         
@@ -1428,18 +1622,20 @@ const App = () => {
 
   const hasActiveHistoryFilter = Boolean(filtroNome.trim() || filtroFilial.trim() || filtroAno.trim());
 
-  const filteredHistorico = useMemo(() => {
-    const sourceList = hasActiveHistoryFilter && todosRegistros.length > 0 ? todosRegistros : historico;
-    return sourceList.filter(item => {
+  const filteredHistoricoAll = useMemo(() => {
+    return registrosUnicos.filter(item => {
         const nomeMatch = (item.resultado?.nome || '').toLowerCase().includes(filtroNome.trim().toLowerCase());
-        const rawFilial = (item.resultado?.filial || '').toLowerCase();
-        const normFilial = normalizeFilialNome(item.resultado?.filial || '').toLowerCase();
-        const filialQuery = filtroFilial.trim().toLowerCase();
-        const filialMatch = !filialQuery || rawFilial.includes(filialQuery) || normFilial.includes(filialQuery);
+        const normFilial = normalizeFilialNome(item.resultado?.filial || '');
+        const filialMatch = !filtroFilial || normFilial === filtroFilial;
         const anoMatch = filtroAno.trim() === '' || (item.resultado?.ano || '').toString() === filtroAno.trim();
         return nomeMatch && filialMatch && anoMatch;
     });
-  }, [historico, todosRegistros, hasActiveHistoryFilter, filtroNome, filtroFilial, filtroAno]);
+  }, [registrosUnicos, filtroNome, filtroFilial, filtroAno]);
+
+  const filteredHistorico = useMemo(() => {
+    if (hasActiveHistoryFilter) return filteredHistoricoAll;
+    return filteredHistoricoAll.slice(0, historicoVisibleCount);
+  }, [filteredHistoricoAll, hasActiveHistoryFilter, historicoVisibleCount]);
 
   const renderHistorico = () => (
     <div className="p-6 sm:p-8 rounded-2xl shadow-lg w-full max-w-5xl mx-auto transition-all duration-300 animate-fade-in" style={{backgroundColor: COLORS.surface}}>
@@ -1460,16 +1656,19 @@ const App = () => {
               />
             </div>
             <div>
-              <label htmlFor="filtroFilial" className="block text-sm font-medium mb-1" style={{color: COLORS.textSecondary}}>Buscar por Filial</label>
-              <input
-                type="text"
+              <label htmlFor="filtroFilial" className="block text-sm font-medium mb-1" style={{color: COLORS.textSecondary}}>Filtrar por Filial</label>
+              <select
                 id="filtroFilial"
                 value={filtroFilial}
                 onChange={(e) => setFiltroFilial(e.target.value)}
-                placeholder="Digite a filial..."
                 className="w-full px-4 py-3 rounded-lg transition"
                 style={{backgroundColor: '#2A2A2A', border: `1px solid ${COLORS.border}`, color: COLORS.textPrimary}}
-              />
+              >
+                <option value="">Todas as Filiais</option>
+                {filiaisDisponiveis.map(f => (
+                  <option key={f} value={f}>{f}</option>
+                ))}
+              </select>
             </div>
             <div>
               <label htmlFor="filtroAno" className="block text-sm font-medium mb-1" style={{color: COLORS.textSecondary}}>Filtrar por Ano</label>
@@ -1487,16 +1686,26 @@ const App = () => {
 
         {/* History List */}
         <div className="space-y-4 max-h-[60vh] overflow-y-auto pr-2">
-            {filteredHistorico.length > 0 ? filteredHistorico.map(item => (
+            {filteredHistorico.length > 0 ? filteredHistorico.map(item => {
+                const onlyAjudaItem = isApenasAjudaDeCustoResult(item.resultado);
+                const valorExibir = getValorCheioExibicaoResult(item.resultado);
+                return (
                 <div key={item.id} className="p-4 rounded-lg flex flex-wrap justify-between items-center gap-4" style={{backgroundColor: '#2A2A2A', border: `1px solid ${COLORS.border}`}}>
                     <div className="flex-grow">
-                        <p className="font-bold text-lg" style={{color: COLORS.textPrimary}}>{item.resultado.nome}</p>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <p className="font-bold text-lg" style={{color: COLORS.textPrimary}}>{item.resultado.nome}</p>
+                            {onlyAjudaItem && (
+                                <span className="text-xs font-semibold px-2 py-0.5 rounded" style={{backgroundColor: 'rgba(46, 204, 113, 0.16)', color: COLORS.success, border: '1px solid rgba(46, 204, 113, 0.35)'}}>
+                                    Apenas Ajuda de Custo
+                                </span>
+                            )}
+                        </div>
                         <p className="text-sm" style={{color: COLORS.textSecondary}}>
-                            {item.resultado.filial} – Ano: <span className="text-white font-semibold">{item.resultado.ano}</span> – {item.atualizado ? 'Atualizado em' : 'Lançado em'}: {item.data}
+                            {normalizeFilialNome(item.resultado.filial || '')} – Ano: <span className="text-white font-semibold">{item.resultado.ano}</span> – {item.atualizado ? 'Atualizado em' : 'Lançado em'}: {item.data}
                         </p>
                     </div>
                     <div className="flex-shrink-0 text-right">
-                        <p className="font-bold text-lg mb-1" style={{color: COLORS.success}}>{formatCurrency(item.resultado.totalGeral)}</p>
+                        <p className="font-bold text-lg mb-1" style={{color: COLORS.success}}>{formatCurrency(valorExibir)}</p>
                         <div className="flex items-center gap-2">
                             <button 
                                 onClick={() => handleLoadFromHistory(item)}
@@ -1515,14 +1724,21 @@ const App = () => {
                         </div>
                     </div>
                 </div>
-            )) : (
+                );
+            }) : (
                 <p className="text-center py-8" style={{color: COLORS.textSecondary}}>Nenhum cálculo encontrado com os filtros atuais.</p>
             )}
         </div>
-        {hasMore && !hasActiveHistoryFilter && (
+        {!hasActiveHistoryFilter && (filteredHistoricoAll.length > historicoVisibleCount || (todosRegistros.length === 0 && hasMore)) && (
             <div className="mt-6 text-center">
                 <button 
-                    onClick={() => fetchHistory(true)} 
+                    onClick={() => {
+                        if (todosRegistros.length > 0) {
+                            setHistoricoVisibleCount(prev => prev + 10);
+                        } else {
+                            fetchHistory(true);
+                        }
+                    }} 
                     disabled={loading}
                     className="bg-gray-700 hover:bg-gray-600 text-white font-bold py-2 px-6 rounded-lg transition-colors disabled:opacity-50"
                 >
@@ -1534,7 +1750,8 @@ const App = () => {
   );
 
   const renderRelatorios = () => {
-    const totalGeralRelatorio = dadosRelatorio.reduce((sum, item) => sum + item.resultado.totalGeral, 0);
+    const totalGeralRelatorio = dadosRelatorio.reduce((sum, item) => sum + getComissaoTotalResult(item.resultado), 0);
+    const totalAjudaRelatorio = dadosRelatorio.reduce((sum, item) => sum + (Number(item.resultado?.ajudaDeCusto) || 0), 0);
 
     return (
     <div className="p-6 sm:p-8 rounded-2xl shadow-lg w-full max-w-5xl mx-auto transition-all duration-300 animate-fade-in" style={{backgroundColor: COLORS.surface}}>
@@ -1632,19 +1849,31 @@ const App = () => {
                         <th className="px-4 py-3 font-medium" style={{color: COLORS.textSecondary}}>Funcionária</th>
                         <th className="px-4 py-3 font-medium" style={{color: COLORS.textSecondary}}>Ano</th>
                         <th className="px-4 py-3 font-medium text-right" style={{color: COLORS.textSecondary}}>Total (Comissão)</th>
+                        <th className="px-4 py-3 font-medium text-right" style={{color: COLORS.textSecondary}}>Ajuda de Custo</th>
                     </tr>
                 </thead>
                 <tbody>
-                    {dadosRelatorio.length > 0 ? dadosRelatorio.map(item => (
+                    {dadosRelatorio.length > 0 ? dadosRelatorio.map(item => {
+                        const onlyAjudaRow = isApenasAjudaDeCustoResult(item.resultado);
+                        return (
                         <tr key={item.id} className="border-t" style={{borderColor: COLORS.border}}>
                             <td className="px-4 py-3" style={{color: COLORS.textPrimary}}>{normalizeFilialNome(item.resultado?.filial || '')}</td>
-                            <td className="px-4 py-3" style={{color: COLORS.textPrimary}}>{item.resultado.nome}</td>
+                            <td className="px-4 py-3" style={{color: COLORS.textPrimary}}>
+                              <span>{item.resultado.nome}</span>
+                              {onlyAjudaRow && (
+                                <span className="ml-2 text-xs font-semibold px-2 py-0.5 rounded" style={{backgroundColor: 'rgba(46, 204, 113, 0.16)', color: COLORS.success}}>
+                                  Apenas Ajuda de Custo
+                                </span>
+                              )}
+                            </td>
                             <td className="px-4 py-3" style={{color: COLORS.textPrimary}}>{item.resultado.ano}</td>
-                            <td className="px-4 py-3 text-right font-semibold" style={{color: COLORS.success}}>{formatCurrency(item.resultado.totalGeral)}</td>
+                            <td className="px-4 py-3 text-right font-semibold" style={{color: COLORS.success}}>{formatCurrency(getComissaoTotalResult(item.resultado))}</td>
+                            <td className="px-4 py-3 text-right font-semibold" style={{color: COLORS.textPrimary}}>{formatCurrency(item.resultado.ajudaDeCusto || 0)}</td>
                         </tr>
-                    )) : (
+                        );
+                    }) : (
                         <tr>
-                            <td colSpan={4} className="text-center py-8" style={{color: COLORS.textSecondary}}>
+                            <td colSpan={5} className="text-center py-8" style={{color: COLORS.textSecondary}}>
                                 Nenhum dado encontrado. Por favor, ajuste os filtros e gere um novo relatório.
                             </td>
                         </tr>
@@ -1655,6 +1884,7 @@ const App = () => {
                       <tr className="border-t-2" style={{borderColor: COLORS.border}}>
                           <td colSpan={3} className="px-4 py-3 font-bold text-right text-base" style={{color: COLORS.textPrimary}}>TOTAL GERAL</td>
                           <td className="px-4 py-3 font-bold text-right text-base" style={{color: COLORS.success}}>{formatCurrency(totalGeralRelatorio)}</td>
+                          <td className="px-4 py-3 font-bold text-right text-base" style={{color: COLORS.textPrimary}}>{formatCurrency(totalAjudaRelatorio)}</td>
                       </tr>
                   </tfoot>
                 )}
@@ -1681,11 +1911,12 @@ const App = () => {
           <label className="block text-sm font-medium mb-2" style={{ color: COLORS.textSecondary }}>
             1. Escolha qual parcela deseja gerar
           </label>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {([
               { key: 'p1' as const, titulo: '1ª Parcela', sub: 'Jan–Out (Novembro)' },
               { key: 'p2' as const, titulo: '2ª Parcela', sub: 'Jan–Nov (Dezembro)' },
               { key: 'p3' as const, titulo: '3ª Parcela / Resíduo', sub: 'Jan–Dez (Janeiro)' },
+              { key: 'ajuda' as const, titulo: 'Ajuda de Custo', sub: 'Valor Cheio' },
             ]).map(({ key, titulo, sub }) => {
               const active = loteParcela === key;
               return (
@@ -1853,7 +2084,9 @@ const App = () => {
                     </span>
                   ) : (
                     <span className="text-xs px-2.5 py-1 rounded-md" style={{backgroundColor: '#1E1E1E', color: COLORS.textSecondary}}>
-                      Parcela não calculada
+                      {loteParcela === 'ajuda'
+                        ? 'Sem Ajuda de Custo'
+                        : (isApenasAjudaDeCustoResult(item.resultado) ? 'Apenas Ajuda de Custo' : 'Parcela não calculada')}
                     </span>
                   )}
                 </div>
@@ -2004,70 +2237,107 @@ const App = () => {
             </div>
 
             <div className="space-y-4">
-              {([
-                {
-                  key: 'p1' as const,
-                  titulo: '1ª Parcela (Jan–Out)',
-                  parcela: resultado.parcela1,
-                  aviso: 'Preencha as comissões de Janeiro a Outubro para liberar.',
-                },
-                {
-                  key: 'p2' as const,
-                  titulo: '2ª Parcela (Jan–Nov)',
-                  parcela: resultado.parcela2,
-                  aviso: 'Preencha as comissões de Janeiro a Novembro para liberar.',
-                },
-                {
-                  key: 'p3' as const,
-                  titulo: '3ª Parcela / Resíduo (Jan–Dez)',
-                  parcela: resultado.parcela3,
-                  aviso: 'Preencha as comissões de Janeiro a Dezembro para liberar.',
-                },
-              ]).map(({ key, titulo, parcela, aviso }) => (
+              {isApenasAjudaDeCustoResult(resultado) ? (
                 <div
-                  key={key}
                   className="p-4 rounded-xl"
-                  style={{
-                    backgroundColor: '#2A2A2A',
-                    border: `1px solid ${parcela?.calculado ? COLORS.border : '#252525'}`,
-                    opacity: parcela?.calculado ? 1 : 0.55,
-                  }}
+                  style={{ backgroundColor: '#2A2A2A', border: `1px solid ${COLORS.border}` }}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                     <div>
                       <p className="font-bold text-base" style={{ color: COLORS.textPrimary }}>
-                        {titulo}
+                        Ajuda de Custo (Valor Cheio)
                       </p>
-                      <p className="text-sm font-semibold" style={{ color: parcela?.calculado ? COLORS.success : COLORS.textSecondary }}>
-                        {parcela?.calculado ? formatCurrency(parcela.valor) : aviso}
+                      <p className="text-sm font-semibold" style={{ color: COLORS.success }}>
+                        {formatCurrency(resultado.ajudaDeCusto || 0)}
                       </p>
                     </div>
                     <button
-                      onClick={() => handleDownloadSingleRecibo(key)}
-                      disabled={!parcela?.calculado}
-                      style={{ backgroundColor: parcela?.calculado ? COLORS.primary : '#444444' }}
-                      className="text-white text-sm font-bold py-2 px-4 rounded-lg hover:opacity-90 transition disabled:cursor-not-allowed"
+                      onClick={() => handleDownloadSingleRecibo('ajuda')}
+                      style={{ backgroundColor: COLORS.primary }}
+                      className="text-white text-sm font-bold py-2 px-4 rounded-lg hover:opacity-90 transition"
                     >
                       Baixar Recibo
                     </button>
                   </div>
-
-                  {parcela?.calculado && (
-                    <div className="mt-2">
-                      <label className="block text-xs mb-1" style={{ color: COLORS.textSecondary }}>
-                        Referente a:
-                      </label>
-                      <input
-                        type="text"
-                        value={reciboRefs[key]}
-                        onChange={(e) => setReciboRefs(prev => ({ ...prev, [key]: e.target.value }))}
-                        className="w-full px-3 py-2 rounded-lg text-xs uppercase font-medium"
-                        style={{ backgroundColor: '#1E1E1E', border: `1px solid ${COLORS.border}`, color: COLORS.textPrimary }}
-                      />
-                    </div>
-                  )}
+                  <div className="mt-2">
+                    <label className="block text-xs mb-1" style={{ color: COLORS.textSecondary }}>
+                      Referente a:
+                    </label>
+                    <input
+                      type="text"
+                      value={reciboRefs.ajuda}
+                      onChange={(e) => setReciboRefs(prev => ({ ...prev, ajuda: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-lg text-xs uppercase font-medium"
+                      style={{ backgroundColor: '#1E1E1E', border: `1px solid ${COLORS.border}`, color: COLORS.textPrimary }}
+                    />
+                  </div>
                 </div>
-              ))}
+              ) : (
+                ([
+                  {
+                    key: 'p1' as const,
+                    titulo: '1ª Parcela (Jan–Out)',
+                    parcela: resultado.parcela1,
+                    aviso: 'Preencha as comissões de Janeiro a Outubro para liberar.',
+                  },
+                  {
+                    key: 'p2' as const,
+                    titulo: '2ª Parcela (Jan–Nov)',
+                    parcela: resultado.parcela2,
+                    aviso: 'Preencha as comissões de Janeiro a Novembro para liberar.',
+                  },
+                  {
+                    key: 'p3' as const,
+                    titulo: '3ª Parcela / Resíduo (Jan–Dez)',
+                    parcela: resultado.parcela3,
+                    aviso: 'Preencha as comissões de Janeiro a Dezembro para liberar.',
+                  },
+                ]).map(({ key, titulo, parcela, aviso }) => (
+                  <div
+                    key={key}
+                    className="p-4 rounded-xl"
+                    style={{
+                      backgroundColor: '#2A2A2A',
+                      border: `1px solid ${parcela?.calculado ? COLORS.border : '#252525'}`,
+                      opacity: parcela?.calculado ? 1 : 0.55,
+                    }}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                      <div>
+                        <p className="font-bold text-base" style={{ color: COLORS.textPrimary }}>
+                          {titulo}
+                        </p>
+                        <p className="text-sm font-semibold" style={{ color: parcela?.calculado ? COLORS.success : COLORS.textSecondary }}>
+                          {parcela?.calculado ? formatCurrency(parcela.valor) : aviso}
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => handleDownloadSingleRecibo(key)}
+                        disabled={!parcela?.calculado}
+                        style={{ backgroundColor: parcela?.calculado ? COLORS.primary : '#444444' }}
+                        className="text-white text-sm font-bold py-2 px-4 rounded-lg hover:opacity-90 transition disabled:cursor-not-allowed"
+                      >
+                        Baixar Recibo
+                      </button>
+                    </div>
+
+                    {parcela?.calculado && (
+                      <div className="mt-2">
+                        <label className="block text-xs mb-1" style={{ color: COLORS.textSecondary }}>
+                          Referente a:
+                        </label>
+                        <input
+                          type="text"
+                          value={reciboRefs[key]}
+                          onChange={(e) => setReciboRefs(prev => ({ ...prev, [key]: e.target.value }))}
+                          className="w-full px-3 py-2 rounded-lg text-xs uppercase font-medium"
+                          style={{ backgroundColor: '#1E1E1E', border: `1px solid ${COLORS.border}`, color: COLORS.textPrimary }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
             </div>
 
             <div className="mt-6 flex flex-wrap justify-between items-center gap-3 pt-4 border-t" style={{ borderColor: COLORS.border }}>
@@ -2078,7 +2348,7 @@ const App = () => {
               >
                 Fechar
               </button>
-              {([resultado.parcela1, resultado.parcela2, resultado.parcela3].filter(p => p?.calculado).length > 1) && (
+              {!isApenasAjudaDeCustoResult(resultado) && ([resultado.parcela1, resultado.parcela2, resultado.parcela3].filter(p => p?.calculado).length > 1) && (
                 <button
                   onClick={handleDownloadAllRecibos}
                   style={{ backgroundColor: COLORS.success }}
