@@ -58,6 +58,33 @@ const MESES = [
   'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'
 ];
 
+const GERENTES_POR_FILIAL: { keywords: string[]; gerente: string }[] = [
+  { keywords: ['RIO MAR', 'RIOMAR'], gerente: 'MICHELLE FERNANDA AURELIANO ALVES' },
+  { keywords: ['RECIFE'], gerente: 'DAYSE ROSANGELA ALVES DOS SANTOS' },
+  { keywords: ['TACARUNA'], gerente: 'ALBVANIA ROBERTA LINS DA COSTA' },
+  { keywords: ['PLAZA'], gerente: 'MIKAELLE BARCELOS DE BRITO' },
+  { keywords: ['MANAIRA'], gerente: 'PATRICIA SANGUINETTI SOARES' },
+  { keywords: ['MIDWAY'], gerente: 'MILENA KALINE ALVES DE SOUZA' },
+  { keywords: ['SALVADOR'], gerente: 'ANA MEIRE OLIVEIRA DA SILVA' },
+  { keywords: ['BARRA'], gerente: 'RAQUEL MARIA DOS SANTOS BRITO' },
+  { keywords: ['ARACAJU'], gerente: 'ACACIA DE JESUS BEZERRA' },
+];
+
+const getGerentePorFilial = (filialName: string): string => {
+  if (!filialName) return '';
+  const normalized = filialName
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const match = GERENTES_POR_FILIAL.find((entry) =>
+    entry.keywords.some((kw) => normalized.includes(kw))
+  );
+  return match ? match.gerente : '';
+};
+
 // --- Helper Functions ---
 const formatCurrency = (value) => {
   if (isNaN(value) || value === null) return 'R$ 0,00';
@@ -84,8 +111,9 @@ const formatCurrencyOnChange = (value) => {
 };
 
 const numeroPorExtenso = (valor) => {
-    valor = parseFloat(valor).toFixed(2);
-    let [inteiro, centavos] = valor.split('.').map(v => parseInt(v, 10));
+    const numAbs = Math.abs(parseFloat(valor) || 0);
+    const valorFormatadoNum = numAbs.toFixed(2);
+    let [inteiro, centavos] = valorFormatadoNum.split('.').map(v => parseInt(v, 10));
 
     const unidades = ['', 'um', 'dois', 'três', 'quatro', 'cinco', 'seis', 'sete', 'oito', 'nove'];
     const especiais = ['dez', 'onze', 'doze', 'treze', 'catorze', 'quinze', 'dezesseis', 'dezessete', 'dezoito', 'dezenove'];
@@ -114,14 +142,14 @@ const numeroPorExtenso = (valor) => {
         }
         if (inteiro >= 1000) {
             const mil = Math.floor(inteiro / 1000);
-            inteiroStr += (mil > 1 ? getExtenso(mil) : '') + ' mil';
+            inteiroStr += (mil > 1 ? getExtenso(mil) + ' ' : '') + 'mil';
             inteiro %= 1000;
             if (inteiro > 0) inteiroStr += ' e ';
         }
         if (inteiro > 0) {
             inteiroStr += getExtenso(inteiro);
         }
-        inteiroStr += ' ' + (parseInt(valor) > 1 ? 'reais' : 'real');
+        inteiroStr += ' ' + (parseInt(valorFormatadoNum, 10) > 1 ? 'reais' : 'real');
     }
 
     let centavosStr = '';
@@ -129,8 +157,8 @@ const numeroPorExtenso = (valor) => {
         centavosStr = getExtenso(centavos) + ' ' + (centavos > 1 ? 'centavos' : 'centavo');
     }
 
-    if (inteiroStr && centavosStr) return `${inteiroStr} e ${centavosStr}`;
-    return inteiroStr || centavosStr;
+    if (inteiroStr && centavosStr) return `${inteiroStr.trim()} e ${centavosStr.trim()}`;
+    return (inteiroStr || centavosStr).trim();
 };
 
 
@@ -141,16 +169,17 @@ const Header = () => (
   </header>
 );
 
-const Notification = ({ message, type, onClose }) => {
+const Notification = ({ message, type, onClose }: { message: string; type: string; onClose: () => void }) => {
+    useEffect(() => {
+        if (!message) return;
+        const timer = setTimeout(onClose, 5000); // Auto-dismiss after 5 seconds
+        return () => clearTimeout(timer);
+    }, [message, onClose]);
+
     if (!message) return null;
 
     const baseStyle = 'fixed top-5 right-5 p-4 rounded-lg shadow-lg text-white text-sm z-50 animate-fade-in flex items-center gap-4';
     const typeStyle = type === 'success' ? 'bg-green-600' : 'bg-red-600';
-
-    useEffect(() => {
-        const timer = setTimeout(onClose, 5000); // Auto-dismiss after 5 seconds
-        return () => clearTimeout(timer);
-    }, [onClose]);
 
     return (
         <div className={`${baseStyle} ${typeStyle}`}>
@@ -159,6 +188,29 @@ const Notification = ({ message, type, onClose }) => {
         </div>
     );
 };
+
+interface CalculationStepProps {
+    title: string;
+    steps: { label: string; value: string }[];
+    result: string;
+    warning?: string | false;
+}
+
+const CalculationStep = ({ title, steps, result, warning }: CalculationStepProps) => (
+  <div className="p-4 rounded-lg mb-4" style={{backgroundColor: '#2A2A2A'}}>
+      <h4 className="font-bold" style={{color: COLORS.textPrimary}}>{title}</h4>
+      {warning ? (
+          <p className="text-sm mt-2" style={{color: COLORS.textSecondary}}>{warning}</p>
+      ) : (
+          <>
+              <ul className="text-sm mt-2 space-y-1" style={{color: COLORS.textSecondary}}>
+                  {steps.map((step, index) => <li key={index}>{step.label}: <span className="font-semibold" style={{color: COLORS.white}}>{step.value}</span></li>)}
+              </ul>
+              <p className="mt-3 font-bold text-base" style={{color: COLORS.success}}>➡ Resultado: {result}</p>
+          </>
+      )}
+  </div>
+);
 
 const App = () => {
   const [nome, setNome] = useState('');
@@ -191,6 +243,13 @@ const App = () => {
   const [dataInicio, setDataInicio] = useState('');
   const [dataFim, setDataFim] = useState('');
   const [dadosRelatorio, setDadosRelatorio] = useState([]);
+
+  // Receipt modal state
+  const [showReciboModal, setShowReciboModal] = useState(false);
+  const [reciboNumero, setReciboNumero] = useState('');
+  const [reciboPagador, setReciboPagador] = useState('');
+  const [reciboEmitente, setReciboEmitente] = useState('');
+  const [reciboRefs, setReciboRefs] = useState({ p1: '', p2: '', p3: '' });
   
   // FIX: Updated Firestore collection reference to v8 syntax.
   const historyCollectionRef = db.collection('calculo13Historico');
@@ -420,54 +479,231 @@ const App = () => {
     }
   };
   
-    const handleGenerateRecibo = () => {
+    const handleOpenReciboModal = () => {
         if (!resultado) return;
-        
+        const anoRef = parseInt(resultado.ano, 10) || new Date().getFullYear();
+        const gerenteEncontrado = getGerentePorFilial(resultado.filial || '');
+        setReciboNumero('');
+        setReciboPagador((resultado.filial || '').trim().toUpperCase());
+        setReciboEmitente(gerenteEncontrado || (resultado.nome || '').trim().toUpperCase());
+        setReciboRefs({
+            p1: `1ª PARCELA DO 13º DAS COMISSÕES - NOVEMBRO ${anoRef}`,
+            p2: `2ª PARCELA DO 13º DAS COMISSÕES - DEZEMBRO ${anoRef}`,
+            p3: `3ª PARCELA DO 13º DAS COMISSÕES - JANEIRO ${anoRef + 1}`,
+        });
+        setShowReciboModal(true);
+    };
+
+    const drawReciboOnDoc = (
+        doc: any,
+        boxTop: number,
+        params: {
+            numero: string;
+            pagador: string;
+            valor: number;
+            referente: string;
+            emitente: string;
+        }
+    ) => {
+        const docWidth = doc.internal.pageSize.getWidth();
+        const boxLeft = 15;
+        const boxW = docWidth - 30; // 180mm on A4
+        const innerPadX = 3;
+        const innerLeft = boxLeft + innerPadX;
+        const innerRight = boxLeft + boxW - innerPadX;
+        const innerW = boxW - innerPadX * 2;
+        const col2X = innerLeft + 34;
+
+        const valorFormatado = formatCurrency(params.valor).replace(/\u00a0/g, ' ');
+        const valorExtenso = numeroPorExtenso(params.valor);
+        const pagadorStr = (params.pagador || '').trim().toUpperCase();
+        const emitenteStr = (params.emitente || '').trim().toUpperCase();
+        const referenteStr = (params.referente || '').trim().toUpperCase();
+
+        // Pre-calculate wrapped lines so the outer border wraps tightly and cleanly
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10);
+        const valorW = doc.getTextWidth(valorFormatado);
+        const extensoX = col2X + valorW + 4;
+        const extensoMaxW = Math.max(40, innerRight - extensoX);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(10);
+        const extensoLines: string[] = doc.splitTextToSize(`(${valorExtenso})`, extensoMaxW);
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10);
+        const refMaxW = innerRight - col2X;
+        const refLines: string[] = doc.splitTextToSize(referenteStr, refMaxW);
+
+        const row1Y = boxTop + 6;
+        const row2Y = row1Y + 10;
+        const row3Y = row2Y + 9;
+        const extraExtensoH = Math.max(0, extensoLines.length - 1) * 4.5;
+        const row4Y = row3Y + 5.5 + extraExtensoH;
+        const extraRefH = Math.max(0, refLines.length - 1) * 4.5;
+        const row5Y = row4Y + 9 + extraRefH;
+        const row6Y = row5Y + 8.5;
+        const row7Y = row6Y + 14;
+        const row8Y = row7Y + 5.8;
+        const boxBottom = row8Y + 3.8;
+        const boxH = boxBottom - boxTop;
+
+        // White background & outer black frame
+        doc.setFillColor(255, 255, 255);
+        doc.setDrawColor(0, 0, 0);
+        doc.setLineWidth(0.5);
+        doc.rect(boxLeft, boxTop, boxW, boxH, 'FD');
+
+        // Row 1: RECIBO | [ Nº ... ] | [ R$ ... ]
+        doc.setTextColor(0, 0, 0);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10.5);
+        doc.text('RECIBO', innerLeft, row1Y);
+
+        // Gray box for Nº
+        doc.setFillColor(204, 204, 204);
+        doc.rect(col2X, row1Y - 4.2, 30, 5.6, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10);
+        doc.text(params.numero ? `Nº ${params.numero}` : 'Nº', col2X + 1, row1Y);
+
+        // Gray box for R$ value
+        const valBoxX = innerLeft + 114;
+        const valBoxW = 46;
+        doc.setFillColor(204, 204, 204);
+        doc.rect(valBoxX, row1Y - 4.2, valBoxW, 5.6, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10.5);
+        doc.text(valorFormatado, valBoxX + 1, row1Y);
+
+        // Row 2: Recebi do(s) Sr.(s) <FILIAL underlined>
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10.5);
+        const prefixoRecebi = 'Recebi do(s) Sr.(s) ';
+        doc.text(prefixoRecebi, innerLeft, row2Y);
+        const prefixoW = doc.getTextWidth(prefixoRecebi);
+        const pagadorX = innerLeft + prefixoW;
+        doc.text(pagadorStr, pagadorX, row2Y);
+        const pagadorW = doc.getTextWidth(pagadorStr);
+        doc.setLineWidth(0.35);
+        doc.line(pagadorX, row2Y + 0.9, pagadorX + pagadorW, row2Y + 0.9);
+
+        // Row 3: Importância de | R$ valor (extenso)
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(10);
+        doc.text('Importância de', innerLeft, row3Y);
+        doc.setFont('helvetica', 'bold');
+        doc.text(valorFormatado, col2X, row3Y);
+        doc.setFont('helvetica', 'normal');
+        doc.text(extensoLines, extensoX, row3Y);
+
+        // Row 4: Referente | Xª PARCELA DO 13º DAS COMISSÕES - MÊS ANO
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(10);
+        doc.text('Referente', innerLeft, row4Y);
+        doc.setFont('helvetica', 'bold');
+        doc.text(refLines, col2X, row4Y);
+
+        // Row 5: Pelo que para maior clareza firmo o presente.
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(10);
+        doc.text('Pelo que para maior clareza firmo o presente.', innerLeft, row5Y);
+
+        // Row 6: Full-width gray bar for EMITENTE
+        doc.setFillColor(204, 204, 204);
+        doc.rect(innerLeft, row6Y - 4.2, innerW, 5.6, 'F');
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(9.5);
+        doc.text('EMITENTE', innerLeft + 0.5, row6Y);
+        doc.text(emitenteStr, col2X, row6Y);
+
+        // Row 7: LOCAL E DATA
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9.5);
+        doc.text('LOCAL E DATA', innerLeft + 0.5, row7Y);
+
+        // Row 8: Full-width gray bar for ASSINATURA
+        doc.setFillColor(204, 204, 204);
+        doc.rect(innerLeft, row8Y - 4.2, innerW, 5.6, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9.5);
+        doc.text('ASSINATURA', innerLeft + 0.5, row8Y);
+
+        return boxH;
+    };
+
+    const handleDownloadSingleRecibo = (parcelaKey: 'p1' | 'p2' | 'p3') => {
+        if (!resultado) return;
         if (!window.jspdf || !window.jspdf.jsPDF) {
             alert('Erro: A biblioteca de geração de PDF (jsPDF) não foi carregada. Por favor, recarregue a página e tente novamente.');
-            console.error("jsPDF library not found on window.jspdf");
             return;
         }
 
+        const parcelaMap = {
+            p1: { data: resultado.parcela1, label: '1a_Parcela', ref: reciboRefs.p1 },
+            p2: { data: resultado.parcela2, label: '2a_Parcela', ref: reciboRefs.p2 },
+            p3: { data: resultado.parcela3, label: '3a_Parcela', ref: reciboRefs.p3 },
+        };
+        const chosen = parcelaMap[parcelaKey];
+        if (!chosen.data?.calculado) return;
+
         const { jsPDF } = window.jspdf;
-        const doc = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a5' });
-        
-        const docWidth = doc.internal.pageSize.getWidth();
-        const margin = 15;
-        let yPos = 20;
+        const doc = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' });
 
-        // --- Title ---
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(20);
-        doc.text('RECIBO', docWidth / 2, yPos, { align: 'center' });
-        yPos += 20;
+        drawReciboOnDoc(doc, 18, {
+            numero: reciboNumero.trim(),
+            pagador: reciboPagador,
+            valor: chosen.data.valor,
+            referente: chosen.ref,
+            emitente: reciboEmitente || resultado.nome,
+        });
 
-        // --- Body ---
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(12);
-        
-        const valorTotal = resultado.totalGeral;
-        const valorFormatado = formatCurrency(valorTotal);
-        const valorPorExtensoStr = numeroPorExtenso(valorTotal);
+        doc.save(`Recibo_${chosen.label}_${resultado.nome.trim().replace(/\s+/g, '_')}.pdf`);
+    };
 
-        const mesAnoReferencia = `${resultado.ano || new Date().getFullYear()}`;
+    const handleDownloadAllRecibos = () => {
+        if (!resultado) return;
+        if (!window.jspdf || !window.jspdf.jsPDF) {
+            alert('Erro: A biblioteca de geração de PDF (jsPDF) não foi carregada. Por favor, recarregue a página e tente novamente.');
+            return;
+        }
 
-        const textoRecibo = `Recebi do(s) Sr(s): WK CONFECÇOES LTDA a importância de ${valorFormatado} (${valorPorExtensoStr}), referente a serviços prestados em ${mesAnoReferencia}.
-        
-Pelo que para maior clareza firmo o presente.`;
+        const parcelas = ([
+            { key: 'p1', data: resultado.parcela1, ref: reciboRefs.p1 },
+            { key: 'p2', data: resultado.parcela2, ref: reciboRefs.p2 },
+            { key: 'p3', data: resultado.parcela3, ref: reciboRefs.p3 },
+        ] as const).filter(p => p.data?.calculado);
 
-        const splitText = doc.splitTextToSize(textoRecibo, docWidth - (margin * 2));
-        doc.text(splitText, margin, yPos);
-        
-        const textHeight = doc.getTextDimensions(splitText).h;
-        yPos += textHeight + 25;
+        if (parcelas.length === 0) return;
 
-        // --- Date and Signature ---
-        doc.text('Local e Data: _________________________________', margin, yPos);
-        yPos += 15;
-        doc.text('Assinatura: ___________________________________', margin, yPos);
+        const { jsPDF } = window.jspdf;
+        const doc = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' });
+        const pageHeight = doc.internal.pageSize.getHeight();
 
-        doc.save(`Recibo_Pagamento_${resultado.nome.replace(/\s+/g, '_')}.pdf`);
+        let currentY = 18;
+        const numBase = parseInt(reciboNumero.trim(), 10);
+        const hasNumericSeq = !isNaN(numBase) && reciboNumero.trim() !== '';
+
+        parcelas.forEach((p, idx) => {
+            if (currentY + 82 > pageHeight - 15) {
+                doc.addPage();
+                currentY = 18;
+            }
+            const numStr = hasNumericSeq
+                ? String(numBase + idx).padStart(reciboNumero.trim().length, '0')
+                : reciboNumero.trim();
+
+            const boxH = drawReciboOnDoc(doc, currentY, {
+                numero: numStr,
+                pagador: reciboPagador,
+                valor: p.data.valor,
+                referente: p.ref,
+                emitente: reciboEmitente || resultado.nome,
+            });
+            currentY += boxH + 14;
+        });
+
+        doc.save(`Recibos_Parcelas_${resultado.nome.trim().replace(/\s+/g, '_')}.pdf`);
     };
 
   const handleExportPDF = () => {
@@ -856,21 +1092,6 @@ Pelo que para maior clareza firmo o presente.`;
     </div>
   );
   
-  const CalculationStep = ({ title, steps, result, warning }) => (
-    <div className="p-4 rounded-lg mb-4" style={{backgroundColor: '#2A2A2A'}}>
-        <h4 className="font-bold" style={{color: COLORS.textPrimary}}>{title}</h4>
-        {warning ? (
-            <p className="text-sm mt-2" style={{color: COLORS.textSecondary}}>{warning}</p>
-        ) : (
-            <>
-                <ul className="text-sm mt-2 space-y-1" style={{color: COLORS.textSecondary}}>
-                    {steps.map((step, index) => <li key={index}>{step.label}: <span className="font-semibold" style={{color: COLORS.white}}>{step.value}</span></li>)}
-                </ul>
-                <p className="mt-3 font-bold text-base" style={{color: COLORS.success}}>➡ Resultado: {result}</p>
-            </>
-        )}
-    </div>
-  );
 
   const renderResultado = () => {
     const { comissoes, parcela1, parcela2, parcela3, totalGeral, nome, filial, ano: anoResultado } = resultado;
@@ -962,7 +1183,7 @@ Pelo que para maior clareza firmo o presente.`;
                 NOVO CÁLCULO
             </button>
              <button
-                onClick={handleGenerateRecibo}
+                onClick={handleOpenReciboModal}
                 className="w-full font-bold py-3 px-4 rounded-xl transition-all duration-200"
                 style={{backgroundColor: '#333333', color: COLORS.textPrimary, border: `1px solid ${COLORS.border}`}}
             >
@@ -1258,6 +1479,160 @@ Pelo que para maior clareza firmo o presente.`;
       <footer className="text-center py-6 px-4">
         <p className="text-sm" style={{color: COLORS.textSecondary}}>&copy; {new Date().getFullYear()} Bluk. Todos os direitos reservados.</p>
       </footer>
+
+      {showReciboModal && resultado && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 overflow-y-auto">
+          <div
+            className="w-full max-w-2xl rounded-2xl shadow-2xl p-6 sm:p-8 animate-fade-in"
+            style={{ backgroundColor: COLORS.surface, border: `1px solid ${COLORS.border}` }}
+          >
+            <div className="flex items-center justify-between mb-6">
+              <div>
+                <h3 className="text-xl sm:text-2xl font-bold" style={{ color: COLORS.textPrimary }}>
+                  Gerar Recibos por Parcela
+                </h3>
+                <p className="text-sm mt-1" style={{ color: COLORS.textSecondary }}>
+                  Funcionário(a): <span className="text-white font-medium">{resultado.nome}</span>
+                </p>
+              </div>
+              <button
+                onClick={() => setShowReciboModal(false)}
+                className="text-2xl leading-none px-2 py-1 rounded hover:bg-white/10 transition"
+                style={{ color: COLORS.textSecondary }}
+                aria-label="Fechar"
+              >
+                &times;
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6 p-4 rounded-xl" style={{ backgroundColor: '#2A2A2A' }}>
+              <div>
+                <label className="block text-xs font-medium mb-1" style={{ color: COLORS.textSecondary }}>
+                  Nº do Recibo (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={reciboNumero}
+                  onChange={(e) => setReciboNumero(e.target.value)}
+                  placeholder="Deixe vazio se manual"
+                  className="w-full px-3 py-2 rounded-lg text-sm"
+                  style={{ backgroundColor: '#1E1E1E', border: `1px solid ${COLORS.border}`, color: COLORS.textPrimary }}
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium mb-1" style={{ color: COLORS.textSecondary }}>
+                  Recebi do(s) Sr.(s) (Filial / Pagador)
+                </label>
+                <input
+                  type="text"
+                  value={reciboPagador}
+                  onChange={(e) => setReciboPagador(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg text-sm uppercase"
+                  style={{ backgroundColor: '#1E1E1E', border: `1px solid ${COLORS.border}`, color: COLORS.textPrimary }}
+                />
+              </div>
+              <div className="sm:col-span-3">
+                <label className="block text-xs font-medium mb-1" style={{ color: COLORS.textSecondary }}>
+                  Emitente (Gerente da Loja)
+                </label>
+                <input
+                  type="text"
+                  value={reciboEmitente}
+                  onChange={(e) => setReciboEmitente(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg text-sm uppercase"
+                  style={{ backgroundColor: '#1E1E1E', border: `1px solid ${COLORS.border}`, color: COLORS.textPrimary }}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-4">
+              {([
+                {
+                  key: 'p1' as const,
+                  titulo: '1ª Parcela (Jan–Out)',
+                  parcela: resultado.parcela1,
+                  aviso: 'Preencha as comissões de Janeiro a Outubro para liberar.',
+                },
+                {
+                  key: 'p2' as const,
+                  titulo: '2ª Parcela (Jan–Nov)',
+                  parcela: resultado.parcela2,
+                  aviso: 'Preencha as comissões de Janeiro a Novembro para liberar.',
+                },
+                {
+                  key: 'p3' as const,
+                  titulo: '3ª Parcela / Resíduo (Jan–Dez)',
+                  parcela: resultado.parcela3,
+                  aviso: 'Preencha as comissões de Janeiro a Dezembro para liberar.',
+                },
+              ]).map(({ key, titulo, parcela, aviso }) => (
+                <div
+                  key={key}
+                  className="p-4 rounded-xl"
+                  style={{
+                    backgroundColor: '#2A2A2A',
+                    border: `1px solid ${parcela?.calculado ? COLORS.border : '#252525'}`,
+                    opacity: parcela?.calculado ? 1 : 0.55,
+                  }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                    <div>
+                      <p className="font-bold text-base" style={{ color: COLORS.textPrimary }}>
+                        {titulo}
+                      </p>
+                      <p className="text-sm font-semibold" style={{ color: parcela?.calculado ? COLORS.success : COLORS.textSecondary }}>
+                        {parcela?.calculado ? formatCurrency(parcela.valor) : aviso}
+                      </p>
+                    </div>
+                    <button
+                      onClick={() => handleDownloadSingleRecibo(key)}
+                      disabled={!parcela?.calculado}
+                      style={{ backgroundColor: parcela?.calculado ? COLORS.primary : '#444444' }}
+                      className="text-white text-sm font-bold py-2 px-4 rounded-lg hover:opacity-90 transition disabled:cursor-not-allowed"
+                    >
+                      Baixar Recibo
+                    </button>
+                  </div>
+
+                  {parcela?.calculado && (
+                    <div className="mt-2">
+                      <label className="block text-xs mb-1" style={{ color: COLORS.textSecondary }}>
+                        Referente a:
+                      </label>
+                      <input
+                        type="text"
+                        value={reciboRefs[key]}
+                        onChange={(e) => setReciboRefs(prev => ({ ...prev, [key]: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-lg text-xs uppercase font-medium"
+                        style={{ backgroundColor: '#1E1E1E', border: `1px solid ${COLORS.border}`, color: COLORS.textPrimary }}
+                      />
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div className="mt-6 flex flex-wrap justify-between items-center gap-3 pt-4 border-t" style={{ borderColor: COLORS.border }}>
+              <button
+                onClick={() => setShowReciboModal(false)}
+                className="px-5 py-2.5 rounded-xl font-bold text-sm transition hover:opacity-80"
+                style={{ backgroundColor: '#333333', color: COLORS.textPrimary }}
+              >
+                Fechar
+              </button>
+              {([resultado.parcela1, resultado.parcela2, resultado.parcela3].filter(p => p?.calculado).length > 1) && (
+                <button
+                  onClick={handleDownloadAllRecibos}
+                  style={{ backgroundColor: COLORS.success }}
+                  className="px-5 py-2.5 rounded-xl font-bold text-sm text-black hover:opacity-90 transition"
+                >
+                  Baixar Todos os Recibos Separados (PDF)
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
