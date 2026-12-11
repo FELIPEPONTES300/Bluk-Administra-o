@@ -228,9 +228,10 @@ const App = () => {
   const [todosRegistros, setTodosRegistros] = useState<any[]>([]);
   const [lastDoc, setLastDoc] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
   const [hasMore, setHasMore] = useState(true);
   const [notification, setNotification] = useState({ message: '', type: '' });
-  const [editingId, setEditingId] = useState(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [ajudaDeCusto, setAjudaDeCusto] = useState('');
   const [ano, setAno] = useState(new Date().getFullYear().toString());
 
@@ -238,6 +239,7 @@ const App = () => {
   const [filtroNome, setFiltroNome] = useState('');
   const [filtroFilial, setFiltroFilial] = useState('');
   const [filtroAno, setFiltroAno] = useState('');
+  const [deleteConfirmItem, setDeleteConfirmItem] = useState<any>(null);
 
   // Reports state
   const [filiaisDisponiveis, setFiliaisDisponiveis] = useState<string[]>([]);
@@ -281,33 +283,39 @@ const App = () => {
         const querySnapshot = await q.get();
         const newHistoryData = querySnapshot.docs.map(doc => {
             const data = doc.data();
-            const date = data.createdAt ? data.createdAt.toDate() : new Date();
+            const date = (data.updatedAt || data.createdAt) ? (data.updatedAt || data.createdAt).toDate() : new Date();
             return {
                 id: doc.id,
+                createdAtMs: date.getTime(),
+                atualizado: Boolean(data.updatedAt),
                 data: date.toLocaleDateString('pt-BR'),
                 resultado: data.resultado
             };
         });
 
         setLastDoc(querySnapshot.docs[querySnapshot.docs.length - 1]);
-        setHistorico(prev => loadMore ? [...prev, ...newHistoryData] : newHistoryData);
+        setHistorico(prev => {
+            if (!loadMore) return newHistoryData;
+            const existingIds = new Set(prev.map(item => item.id));
+            const uniqueNew = newHistoryData.filter(item => !existingIds.has(item.id));
+            return [...prev, ...uniqueNew];
+        });
         setHasMore(querySnapshot.docs.length === 10);
 
         if (!loadMore) {
             const allHistorySnapshot = await historyCollectionRef.get();
             const allDocs = allHistorySnapshot.docs.map(doc => {
                 const data = doc.data();
-                const date = data.createdAt ? data.createdAt.toDate() : new Date();
+                const date = (data.updatedAt || data.createdAt) ? (data.updatedAt || data.createdAt).toDate() : new Date();
                 return {
                     id: doc.id,
                     createdAtMs: date.getTime(),
+                    atualizado: Boolean(data.updatedAt),
                     data: date.toLocaleDateString('pt-BR'),
                     resultado: data.resultado
                 };
             }).sort((a, b) => b.createdAtMs - a.createdAtMs);
             setTodosRegistros(allDocs);
-            const allFiliais = [...new Set(allDocs.map(item => item.resultado.filial))];
-            setFiliaisDisponiveis(allFiliais.sort() as string[]);
         }
 
     } catch (e) {
@@ -322,6 +330,13 @@ const App = () => {
     fetchHistory();
   }, []);
 
+  useEffect(() => {
+    const allFiliais = Array.from(
+      new Set<string>(todosRegistros.map(item => normalizeFilialNome(item.resultado?.filial || '')).filter(Boolean))
+    );
+    setFiliaisDisponiveis(allFiliais.sort((a, b) => a.localeCompare(b, 'pt-BR')));
+  }, [todosRegistros]);
+
   const handleComissaoChange = (mes, value) => {
     setError('');
     const formattedValue = formatCurrencyOnChange(value);
@@ -329,6 +344,8 @@ const App = () => {
   };
   
   const handleCalculate = async () => {
+    if (isSaving) return;
+
     const trimmedName = nome.trim();
     if (!trimmedName) {
       setError('Por favor, informe o nome do funcionário.');
@@ -351,6 +368,7 @@ const App = () => {
     }
 
     setError('');
+    setIsSaving(true);
 
     // --- Calculations ---
     let parcela1 = { calculado: false, valor: 0, soma: 0, media: 0 };
@@ -398,71 +416,79 @@ const App = () => {
       totalGeral: hasAllMonthsP3 ? parcela3.soma / 12 : total,
       ajudaDeCusto: parseCurrency(ajudaDeCusto)
     };
-    
-    setResultado(newResultado);
 
     // --- Save to Firestore (Update or Create) ---
     const historyEntryData = {
         resultado: newResultado,
-        // FIX: Updated serverTimestamp to v8 syntax.
         createdAt: firebase.firestore.FieldValue.serverTimestamp(),
     };
     
     try {
         if (editingId) {
-            // Update existing document
-            // FIX: Updated document reference and update call to v8 syntax.
+            // Update existing document without duplicating and put most recent modification first
             const docRef = db.collection('calculo13Historico').doc(editingId);
             await docRef.update({
                 resultado: newResultado,
-                createdAt: firebase.firestore.FieldValue.serverTimestamp() // Also update the timestamp
+                createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+                updatedAt: firebase.firestore.FieldValue.serverTimestamp()
             });
+
+            const nowMs = Date.now();
+            const updatedEntry = {
+                id: editingId,
+                createdAtMs: nowMs,
+                atualizado: true,
+                data: new Date().toLocaleDateString('pt-BR'),
+                resultado: newResultado,
+            };
             
-            // Update local state
-            setHistorico(historico.map(item => 
-                item.id === editingId 
-                ? { ...item, resultado: newResultado, data: new Date().toLocaleDateString('pt-BR') } 
-                : item
-            ).sort((a, b) => {
-              const dateA = new Date(a.data.split('/').reverse().join('-')).getTime();
-              const dateB = new Date(b.data.split('/').reverse().join('-')).getTime();
-              return dateB - dateA;
-            }));
-            setTodosRegistros(prev => prev.map(item =>
-                item.id === editingId
-                ? { ...item, resultado: newResultado, data: new Date().toLocaleDateString('pt-BR') }
-                : item
-            ));
+            setResultado(newResultado);
+            setHistorico(prev => [updatedEntry, ...prev.filter(item => item.id !== editingId)]);
+            setTodosRegistros(prev =>
+                [updatedEntry, ...prev.filter(item => item.id !== editingId)]
+                    .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
+            );
             setNotification({ message: 'Cálculo atualizado com sucesso!', type: 'success' });
             
         } else {
-            // Check for duplicates before creating a new one (same name AND same year)
-            const existingEntry = historico.find(item => 
-                item.resultado.nome.toLowerCase() === trimmedName.toLowerCase() && 
-                item.resultado.ano === ano
+            // Check for duplicates across all saved records before creating a new one (same name AND same year)
+            const normalizeNameKey = (val: string) => val.replace(/\s+/g, ' ').trim().toLowerCase();
+            const baseList = todosRegistros.length > 0 ? todosRegistros : historico;
+            const existingEntry = baseList.find(item => 
+                normalizeNameKey(item.resultado?.nome || '') === normalizeNameKey(trimmedName) && 
+                (item.resultado?.ano || '').toString() === ano.toString()
             );
             if(existingEntry) {
-                 setError(`Já existe um cálculo para '${trimmedName}' no ano de ${ano}. Carregue-o do histórico para editar.`);
+                 setError(`Já existe um cálculo para '${trimmedName}' no ano de ${ano}. Carregue-o do histórico para atualizar.`);
                  setResultado(null); // stay on form
                  return;
             }
 
             // Create new entry
-            // FIX: Updated add document call to v8 syntax.
             const docRef = await historyCollectionRef.add(historyEntryData);
+            const nowMs = Date.now();
             const newHistoryEntryForState = {
                 id: docRef.id,
+                createdAtMs: nowMs,
+                atualizado: false,
                 data: new Date().toLocaleDateString('pt-BR'),
                 resultado: newResultado,
             };
-            setHistorico(prev => [newHistoryEntryForState, ...prev]);
-            setTodosRegistros(prev => [{ ...newHistoryEntryForState, createdAtMs: Date.now() }, ...prev]);
+            setEditingId(docRef.id);
+            setResultado(newResultado);
+            setHistorico(prev => [newHistoryEntryForState, ...prev.filter(item => item.id !== docRef.id)]);
+            setTodosRegistros(prev =>
+                [newHistoryEntryForState, ...prev.filter(item => item.id !== docRef.id)]
+                    .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
+            );
             setNotification({ message: 'Cálculo salvo com sucesso!', type: 'success' });
         }
     } catch (e) {
         console.error("Error saving document: ", e);
         setError('Falha ao salvar o cálculo no histórico.');
         setNotification({ message: 'Erro ao salvar no banco de dados.', type: 'error' });
+    } finally {
+        setIsSaving(false);
     }
   };
   
@@ -496,7 +522,7 @@ const App = () => {
     setViewMode('calculator');
   };
 
-  const handleDeleteFromHistory = async (idToDelete) => {
+  const handleDeleteFromHistory = async (idToDelete: string) => {
     try {
         // FIX: Updated document reference and delete call to v8 syntax.
         const docRef = db.collection('calculo13Historico').doc(idToDelete);
@@ -504,6 +530,7 @@ const App = () => {
         setHistorico(prevHistorico => prevHistorico.filter(item => item.id !== idToDelete));
         setTodosRegistros(prev => prev.filter(item => item.id !== idToDelete));
         setLoteSelectedIds(prev => prev.filter(id => id !== idToDelete));
+        setDeleteConfirmItem(null);
         setNotification({ message: 'Cálculo excluído com sucesso!', type: 'success' });
     } catch (e) {
         console.error("Error deleting document: ", e);
@@ -1085,10 +1112,10 @@ const App = () => {
   };
 
   const handleGerarRelatorio = () => {
-    let relatorioFiltrado = historico;
+    let relatorioFiltrado = todosRegistros.length > 0 ? todosRegistros : historico;
 
     if (filtroFilialRelatorio && filtroFilialRelatorio !== 'todas') {
-        relatorioFiltrado = relatorioFiltrado.filter(item => item.resultado.filial === filtroFilialRelatorio);
+        relatorioFiltrado = relatorioFiltrado.filter(item => normalizeFilialNome(item.resultado?.filial || '') === filtroFilialRelatorio);
     }
 
     if (filtroNomeRelatorio) {
@@ -1158,7 +1185,7 @@ const App = () => {
       // Table
       const tableColumn = ["Filial", "Funcionária", "Total (Comissão)", "Ajuda de Custo"];
       const tableRows = dadosRelatorio.map(item => [
-          item.resultado.filial,
+          normalizeFilialNome(item.resultado?.filial || ''),
           item.resultado.nome,
           formatCurrency(item.resultado.totalGeral),
           formatCurrency(item.resultado.ajudaDeCusto || 0),
@@ -1270,10 +1297,11 @@ const App = () => {
       <div className="mt-8">
         <button
           onClick={handleCalculate}
+          disabled={isSaving}
           style={{ backgroundColor: COLORS.primary }}
-          className="w-full text-white font-bold py-4 px-4 rounded-xl hover:opacity-90 transform hover:scale-[1.01] transition-all duration-200 focus:outline-none focus:ring-4 focus:ring-red-400/50"
+          className="w-full text-white font-bold py-4 px-4 rounded-xl hover:opacity-90 transform hover:scale-[1.01] transition-all duration-200 focus:outline-none focus:ring-4 focus:ring-red-400/50 disabled:opacity-50 disabled:cursor-not-allowed"
         >
-          {editingId ? 'SALVAR ALTERAÇÕES' : 'CALCULAR E SALVAR'}
+          {isSaving ? 'SALVANDO...' : (editingId ? 'SALVAR ALTERAÇÕES' : 'CALCULAR E SALVAR')}
         </button>
       </div>
     </div>
@@ -1398,14 +1426,20 @@ const App = () => {
     )
   };
 
+  const hasActiveHistoryFilter = Boolean(filtroNome.trim() || filtroFilial.trim() || filtroAno.trim());
+
   const filteredHistorico = useMemo(() => {
-    return historico.filter(item => {
-        const nomeMatch = item.resultado.nome.toLowerCase().includes(filtroNome.toLowerCase());
-        const filialMatch = item.resultado.filial.toLowerCase().includes(filtroFilial.toLowerCase());
-        const anoMatch = filtroAno === '' || item.resultado.ano === filtroAno;
+    const sourceList = hasActiveHistoryFilter && todosRegistros.length > 0 ? todosRegistros : historico;
+    return sourceList.filter(item => {
+        const nomeMatch = (item.resultado?.nome || '').toLowerCase().includes(filtroNome.trim().toLowerCase());
+        const rawFilial = (item.resultado?.filial || '').toLowerCase();
+        const normFilial = normalizeFilialNome(item.resultado?.filial || '').toLowerCase();
+        const filialQuery = filtroFilial.trim().toLowerCase();
+        const filialMatch = !filialQuery || rawFilial.includes(filialQuery) || normFilial.includes(filialQuery);
+        const anoMatch = filtroAno.trim() === '' || (item.resultado?.ano || '').toString() === filtroAno.trim();
         return nomeMatch && filialMatch && anoMatch;
     });
-  }, [historico, filtroNome, filtroFilial, filtroAno]);
+  }, [historico, todosRegistros, hasActiveHistoryFilter, filtroNome, filtroFilial, filtroAno]);
 
   const renderHistorico = () => (
     <div className="p-6 sm:p-8 rounded-2xl shadow-lg w-full max-w-5xl mx-auto transition-all duration-300 animate-fade-in" style={{backgroundColor: COLORS.surface}}>
@@ -1458,7 +1492,7 @@ const App = () => {
                     <div className="flex-grow">
                         <p className="font-bold text-lg" style={{color: COLORS.textPrimary}}>{item.resultado.nome}</p>
                         <p className="text-sm" style={{color: COLORS.textSecondary}}>
-                            {item.resultado.filial} – Ano: <span className="text-white font-semibold">{item.resultado.ano}</span> – Lançado em: {item.data}
+                            {item.resultado.filial} – Ano: <span className="text-white font-semibold">{item.resultado.ano}</span> – {item.atualizado ? 'Atualizado em' : 'Lançado em'}: {item.data}
                         </p>
                     </div>
                     <div className="flex-shrink-0 text-right">
@@ -1469,10 +1503,10 @@ const App = () => {
                                 className="text-sm px-3 py-1 rounded transition-opacity hover:opacity-80"
                                 style={{backgroundColor: COLORS.primary, color: COLORS.white}}
                             >
-                                Carregar p/ Editar
+                                Carregar p/ Atualizar
                             </button>
                             <button 
-                                onClick={() => handleDeleteFromHistory(item.id)}
+                                onClick={() => setDeleteConfirmItem(item)}
                                 className="p-2 rounded-full text-gray-400 hover:text-red-500 hover:bg-red-500/10 transition-colors"
                                 title="Excluir cálculo"
                             >
@@ -1485,7 +1519,7 @@ const App = () => {
                 <p className="text-center py-8" style={{color: COLORS.textSecondary}}>Nenhum cálculo encontrado com os filtros atuais.</p>
             )}
         </div>
-        {hasMore && (
+        {hasMore && !hasActiveHistoryFilter && (
             <div className="mt-6 text-center">
                 <button 
                     onClick={() => fetchHistory(true)} 
@@ -1603,7 +1637,7 @@ const App = () => {
                 <tbody>
                     {dadosRelatorio.length > 0 ? dadosRelatorio.map(item => (
                         <tr key={item.id} className="border-t" style={{borderColor: COLORS.border}}>
-                            <td className="px-4 py-3" style={{color: COLORS.textPrimary}}>{item.resultado.filial}</td>
+                            <td className="px-4 py-3" style={{color: COLORS.textPrimary}}>{normalizeFilialNome(item.resultado?.filial || '')}</td>
                             <td className="px-4 py-3" style={{color: COLORS.textPrimary}}>{item.resultado.nome}</td>
                             <td className="px-4 py-3" style={{color: COLORS.textPrimary}}>{item.resultado.ano}</td>
                             <td className="px-4 py-3 text-right font-semibold" style={{color: COLORS.success}}>{formatCurrency(item.resultado.totalGeral)}</td>
@@ -2053,6 +2087,45 @@ const App = () => {
                   Baixar Todos em 1 Folha (PDF)
                 </button>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deleteConfirmItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <div
+            className="w-full max-w-md rounded-2xl shadow-2xl p-6 animate-fade-in"
+            style={{ backgroundColor: COLORS.surface, border: `1px solid ${COLORS.border}` }}
+          >
+            <h3 className="text-xl font-bold mb-2" style={{ color: COLORS.textPrimary }}>
+              Confirmar Exclusão
+            </h3>
+            <p className="text-sm mb-4" style={{ color: COLORS.textSecondary }}>
+              Tem certeza que deseja excluir o cadastro de{' '}
+              <span className="text-white font-semibold">{deleteConfirmItem.resultado?.nome}</span>{' '}
+              ({normalizeFilialNome(deleteConfirmItem.resultado?.filial || '')} • Ano {deleteConfirmItem.resultado?.ano || '-'})?
+            </p>
+            <p className="text-xs mb-6 p-3 rounded-lg" style={{ backgroundColor: 'rgba(231, 76, 60, 0.12)', color: '#F5B7B1', border: '1px solid rgba(231, 76, 60, 0.35)' }}>
+              Atenção: esta ação apagará o registro permanentemente do banco de dados.
+            </p>
+            <div className="flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setDeleteConfirmItem(null)}
+                className="px-4 py-2.5 rounded-xl font-bold text-sm transition hover:opacity-85"
+                style={{ backgroundColor: '#333333', color: COLORS.textPrimary }}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDeleteFromHistory(deleteConfirmItem.id)}
+                className="px-4 py-2.5 rounded-xl font-bold text-sm text-white transition hover:opacity-90"
+                style={{ backgroundColor: COLORS.error }}
+              >
+                Sim, Excluir
+              </button>
             </div>
           </div>
         </div>
